@@ -1,0 +1,16 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "strict": true,
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "skipLibCheck": true,
+    "paths": {
+      "@threert/scene": ["./engine/packages/scene/src/index.ts"],
+      "@threert/gameplay": ["./engine/packages/gameplay/src/index.ts"]
+    }
+  },
+  "include": ["scene/**/*.ts", "tools/**/*.ts"]
+}

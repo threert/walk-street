@@ -1,0 +1,12 @@
+{
+  "name": "walk-street",
+  "version": "1.0.0",
+  "description": "A unified walkable Tokyo city in ThreeRT: 1m shopping street, Shitamachi rooftops, multi-level railway viaduct with animated bullet trains, and backlit skyline — real-time hardware path traced.",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "bundle": "node tools/bundle.ts",
+    "shot": "node tools/shot.ts",
+    "demo": "./tools/demo.sh golden"
+  }
+}
