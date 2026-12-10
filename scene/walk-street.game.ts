@@ -287,6 +287,10 @@ let meshyPropsGroup: Group;
 let procPropsGroup: Group;
 let useMeshy = true;
 let mood: Mood = "golden";
+let activePreset: MoodPreset = MOODS.golden;
+let blendActive = false;
+let curNightFactor = 0;
+let trainTimeOffset = 0;
 let metalfx = true;
 let rainOverride: boolean | null = null;
 let curWet = 0.08;
@@ -352,13 +356,37 @@ function setDenoiser(on: boolean) {
   rendering.set({ reconstruction: on ? ["metalfx-denoised", "dlss-rr", "builtin"] : "builtin" });
 }
 
-function applyMood(next: Mood, camera: PerspectiveCamera, snapWeather = false) {
-  mood = next;
-  const p = MOODS[mood];
+function lerp(a: number, b: number, t: number): number {
+  return a + (b - a) * t;
+}
+
+function lerpHex(a: number, b: number, t: number): number {
+  const ar = (a >> 16) & 0xff, ag = (a >> 8) & 0xff, ab = a & 0xff;
+  const br = (b >> 16) & 0xff, bg = (b >> 8) & 0xff, bb = b & 0xff;
+  const r = Math.round(lerp(ar, br, t));
+  const g = Math.round(lerp(ag, bg, t));
+  const bl = Math.round(lerp(ab, bb, t));
+  return (r << 16) | (g << 8) | bl;
+}
+
+function moodSkyLight(m: Mood): number {
+  return m === "day" ? 1.15 : m === "golden" ? 1.28 : 1.0;
+}
+
+function applyPresetState(
+  p: MoodPreset,
+  nightLampFactor: number,
+  skyLightIntensity: number,
+  volScattering: number,
+  camera: PerspectiveCamera,
+  snapWeather: boolean,
+) {
+  activePreset = p;
   sun.setSunAngles(p.sunElev, p.sunAzim);
   sun.intensity = p.sunLux;
   sun.color.set(p.sunColor);
   sky.mieScale = p.mieScale;
+  sky.skyLightIntensity = skyLightIntensity;
   camera.setManualExposure(p.ev);
 
   const el = (p.sunElev * Math.PI) / 180;
@@ -374,8 +402,8 @@ function applyMood(next: Mood, camera: PerspectiveCamera, snapWeather = false) {
   fog.density = p.fogDensity;
   fog.heightFalloff = p.fogFalloff;
   fog.color.setRGB(p.fogColor[0], p.fogColor[1], p.fogColor[2]);
-  if (p.fogVol) {
-    fog.setVolumetric(0.55, 0.55);
+  if (volScattering > 0.02) {
+    fog.setVolumetric(volScattering, 0.55);
   } else {
     fog.volumetric = null;
   }
@@ -394,8 +422,8 @@ function applyMood(next: Mood, camera: PerspectiveCamera, snapWeather = false) {
     if (child instanceof PointLight || child instanceof SpotLight) {
       const base = (child.userData.baseIntensity as number | undefined) ?? child.intensity;
       const grp = child.userData.group as string | undefined;
-      const dayOff = mood === "day" && (grp === "lamp" || grp === "lantern" || grp === "sign");
-      child.intensity = dayOff ? 0 : base * p.lightScale;
+      const isNightFixture = grp === "lamp" || grp === "lantern" || grp === "sign";
+      child.intensity = base * p.lightScale * (isNightFixture ? nightLampFactor : 1);
     }
   }
 
@@ -406,8 +434,92 @@ function applyMood(next: Mood, camera: PerspectiveCamera, snapWeather = false) {
     scene.rain = curRain;
     rainCurtain.visible = curRain > 0.002;
   }
-  sky.skyLightIntensity = mood === "day" ? 1.15 : mood === "golden" ? 1.28 : 1.0;
+}
+
+function applyMood(next: Mood, camera: PerspectiveCamera, snapWeather = false) {
+  blendActive = false;
+  mood = next;
+  curNightFactor = next === "dusk" || next === "night" ? 1 : 0;
+  const p = MOODS[mood];
+  applyPresetState(
+    p,
+    mood === "day" ? 0 : 1,
+    moodSkyLight(mood),
+    p.fogVol ? 0.55 : 0,
+    camera,
+    snapWeather,
+  );
   console.log(`WalkRT · mood=${mood} · 1 Golden / 2 Day / 3 Dusk / 4 Night · V Cycle 4 Unified Views · F Fly`);
+}
+
+function blendMood(from: Mood, to: Mood, rawT: number, camera: PerspectiveCamera) {
+  const t = Math.max(0, Math.min(1, rawT));
+  const a = MOODS[from];
+  const b = MOODS[to];
+  blendActive = true;
+  mood = t < 0.5 ? from : to;
+
+  // Physically matched exposure & sun curves so mid-sunset and blue-hour twilight stay crisp & balanced
+  const goldenToDusk = a.sunElev >= 10 && b.sunElev <= 5 && b.sunElev >= 0;
+  const duskToNight = a.sunElev > 0 && a.sunElev <= 6 && b.sunElev < -10;
+  const s = t * t * (3 - 2 * t);
+  const tEv = goldenToDusk ? Math.pow(t, 1.55) : duskToNight ? Math.pow(t, 0.72) : t;
+  const tFog = goldenToDusk ? Math.pow(t, 1.45) : s;
+
+  const sunElev = duskToNight ? lerp(a.sunElev, -14, t) : lerp(a.sunElev, b.sunElev, t);
+  const sunLux = duskToNight
+    ? a.sunLux * Math.pow(Math.max(0, 1 - t * 1.45), 2.0)
+    : goldenToDusk
+      ? lerp(a.sunLux, b.sunLux, Math.pow(t, 1.35))
+      : lerp(a.sunLux, b.sunLux, t);
+
+  // Keep Mie haze & fog crisp during continuous golden→dusk sweeps (prevents orange soup on elevated views)
+  const effectiveMieB = to === "dusk" ? Math.min(b.mieScale, 5.2) : b.mieScale;
+  const effectiveFogB = to === "dusk" ? Math.min(b.fogDensity, 0.00085) : b.fogDensity;
+
+  const p: MoodPreset = {
+    sunElev,
+    sunAzim: lerp(a.sunAzim, b.sunAzim, t),
+    sunLux,
+    sunColor: lerpHex(a.sunColor, b.sunColor, t),
+    ev: lerp(a.ev, b.ev, tEv),
+    mieScale: lerp(a.mieScale, effectiveMieB, s),
+    wetTarget: lerp(a.wetTarget, b.wetTarget, s),
+    rainTarget: lerp(a.rainTarget, b.rainTarget, s),
+    fogDensity: lerp(a.fogDensity, effectiveFogB, tFog),
+    fogFalloff: lerp(a.fogFalloff, b.fogFalloff, tFog),
+    fogColor: [
+      lerp(a.fogColor[0], b.fogColor[0], tFog),
+      lerp(a.fogColor[1], b.fogColor[1], tFog),
+      lerp(a.fogColor[2], b.fogColor[2], tFog),
+    ],
+    fogVol: false,
+    signNits: lerp(a.signNits, b.signNits, s),
+    interiorNits: lerp(a.interiorNits, b.interiorNits, s),
+    lampNits: lerp(a.lampNits, b.lampNits, s),
+    lightScale: lerp(a.lightScale, b.lightScale, s),
+    facadeWinPower: lerp(a.facadeWinPower, b.facadeWinPower, s),
+    leafBacklit: lerp(a.leafBacklit, b.leafBacklit, s),
+    canvasBacklit: lerp(a.canvasBacklit, b.canvasBacklit, s),
+    winDayNits: lerp(a.winDayNits, b.winDayNits, s),
+    winNightNits: lerp(a.winNightNits, b.winNightNits, s),
+  };
+
+  // Lift twilight blue-hour ambient sky glow smoothly so viaduct/rooftops keep cool blue fill as sun sets
+  const blueHourGlow = duskToNight ? lerp(0.14, 0.09, s) : goldenToDusk ? lerp(0.045, 0.14, s) : 0.045;
+  sky.glowIntensity = blueHourGlow;
+  sky.horizonGlowIntensity = duskToNight ? lerp(0.32, 0.12, s) : goldenToDusk ? lerp(0.24, 0.32, s) : 0.24;
+
+  curNightFactor = lerp(
+    from === "dusk" || from === "night" ? 1 : 0,
+    to === "dusk" || to === "night" ? 1 : 0,
+    s,
+  );
+  const nightLampFactor = lerp(from === "day" ? 0 : 1, to === "day" ? 0 : 1, Math.min(1, t * 1.4));
+  const skyLightIntensity = lerp(moodSkyLight(from), moodSkyLight(to), s);
+  // Only enable volumetric scattering after direct sun drops below twilight threshold (avoids 1-spp sun-ray banding)
+  const volScattering = duskToNight && t > 0.35 ? lerp(0, 0.48, (t - 0.35) / 0.65) : 0;
+  applyPresetState(p, nightLampFactor, skyLightIntensity, volScattering, camera, true);
 }
 
 function aimCamera(camera: PerspectiveCamera, bobY = 0) {
@@ -559,6 +671,7 @@ function buildScene(room: string) {
   scene.add(sun);
   sky = new SkyAtmosphere({
     sun,
+    dynamic: true,
     aerialPerspective: 1.55,
     cirrus: 0.42,
     glow: new Color().setRGB(0.76, 0.86, 1.18),
@@ -576,9 +689,8 @@ function buildScene(room: string) {
   scene.fog = fog;
 
   rainCurtain = new RainCurtain({ drops: 6000 });
-  if (mood === "dusk" || mood === "night") {
-    scene.add(rainCurtain);
-  }
+  rainCurtain.visible = false;
+  scene.add(rainCurtain);
 
   lightsGroup = new Group();
   lightsGroup.name = "lights";
@@ -780,11 +892,21 @@ export default defineGame<Record<string, never>>({
     B: "toggleMeshy",
   },
   on: {
-    set_camera: (w, _s, payload: unknown) => {
+    set_camera: (w, payload: unknown) => {
       const pl = payload as { pos: V3; target: V3; fov?: number } | undefined;
       if (!pl?.pos || !pl?.target) return;
       cam.tour = false;
       setView({ name: "Custom", pos: pl.pos, target: pl.target, fov: pl.fov ?? w.camera.fov, fly: true }, w.camera);
+    },
+    set_mood_blend: (w, payload: unknown) => {
+      const pl = payload as { from?: Mood; to?: Mood; t?: number } | undefined;
+      if (!pl?.from || !pl?.to || typeof pl.t !== "number") return;
+      if (!(pl.from in MOODS) || !(pl.to in MOODS)) return;
+      blendMood(pl.from, pl.to, pl.t, w.camera);
+    },
+    set_train_offset: (_w, payload: unknown) => {
+      const pl = payload as { offset?: number } | undefined;
+      if (typeof pl?.offset === "number") trainTimeOffset = pl.offset;
     },
     toggleMeshy: () => setMeshyMode(!useMeshy),
     golden: (w) => { rainOverride = null; applyMood("golden", w.camera); },
@@ -830,26 +952,28 @@ export default defineGame<Record<string, never>>({
     if (dt <= 0) return;
 
     // 1. Weather ramp
-    const preset = MOODS[mood];
-    const targetWet = rainOverride === null ? preset.wetTarget : rainOverride ? 1.0 : 0.0;
-    const targetRain = rainOverride === null ? preset.rainTarget : rainOverride ? 0.65 : 0.0;
-    const rate = Math.min(1, dt * 0.7);
-    curWet += (targetWet - curWet) * rate;
-    curRain += (targetRain - curRain) * rate;
-    scene.wetness = curWet;
-    scene.rain = curRain;
-    rainCurtain.visible = curRain > 0.002;
+    const preset = activePreset;
+    if (!blendActive) {
+      const targetWet = rainOverride === null ? preset.wetTarget : rainOverride ? 1.0 : 0.0;
+      const targetRain = rainOverride === null ? preset.rainTarget : rainOverride ? 0.65 : 0.0;
+      const rate = Math.min(1, dt * 0.7);
+      curWet += (targetWet - curWet) * rate;
+      curRain += (targetRain - curRain) * rate;
+      scene.wetness = curWet;
+      scene.rain = curRain;
+      rainCurtain.visible = curRain > 0.002;
+    }
 
     // 2. Live animated bullet trains (Zone 3) + Shuto Expressway traffic & street commuters (Zones 1 & 4)
     if (trainSystem) {
-      trainSystem.update(f.time);
+      trainSystem.update(f.time + trainTimeOffset);
     }
     if (livingCity) {
-      livingCity.update(dt, mood === "night" || mood === "dusk");
+      livingCity.update(dt, curNightFactor > 0.35);
     }
 
     // 3. Subtle lantern shimmer at dusk/night
-    if ((mood === "dusk" || mood === "night") && f.time > 0.001) {
+    if (curNightFactor > 0.25 && f.time > 0.001) {
       const pulse = 1 + 0.03 * Math.sin(f.time * 2.4) + 0.015 * Math.sin(f.time * 7.1);
       mats.atlasLanternWarm.emissiveIntensity = preset.signNits * 1.05 * pulse;
     }
