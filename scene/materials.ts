@@ -617,17 +617,30 @@ const TOKYO_CITY_SURFACE = new MaterialFunction("tokyo_city_surface", {
     let ng = i.ng;
     let mode = i32($Extra.w + 0.5);
 
-    // Mode 7: Sunlit Tokyo Bay Coastal Water (fast 2-octave wind ripples — crisp slate-blue L~60, b~-6.5!)
+    // Mode 7: Sunlit & Night-Reflective Tokyo Bay Ocean Waves (animated multi-swell gravity + capillary normal waves!)
     if (mode == 7) {
-        let w1 = wk_vnoise(p.xz * 0.028) * 0.65 + wk_vnoise(p.xz * 0.09) * 0.35;
-        let w2 = wk_vnoise(p.xz * 0.22 + vec2<f32>(11.3, 5.7));
-        let w3 = wk_vnoise(p.xz * 0.62);
-        let gx = (w2 - 0.5) * 0.14 + (w3 - 0.5) * 0.07;
-        let gz = (w1 - 0.5) * 0.12 - (w3 - 0.5) * 0.06;
-        o.base = mix(vec3<f32>(0.014, 0.036, 0.072), vec3<f32>(0.024, 0.056, 0.102), w1);
-        o.roughness = 0.24 + 0.10 * w2;
+        let t = i.time * 0.72;
+        let swellA = sin(dot(p.xz, vec2<f32>(0.095, 0.052)) - t * 1.35);
+        let swellB = sin(dot(p.xz, vec2<f32>(-0.064, 0.118)) - t * 1.08 + 1.7);
+        let chopA  = wk_vnoise(p.xz * 0.28 + vec2<f32>(t * 0.55, -t * 0.38));
+        let chopB  = wk_vnoise(p.xz * 0.92 + vec2<f32>(-t * 0.82, t * 0.64));
+        let micro  = wk_vnoise(p.xz * 2.85 + vec2<f32>(t * 1.15, t * 0.90));
+        let waveH  = 0.5 + 0.22 * swellA + 0.16 * swellB + 0.12 * (chopA - 0.5);
+        let lodAA  = clamp(exp2(i.lod) * 0.42, 0.0, 0.11);
+        let waveAtten = 1.0 - clamp(exp2(i.lod) * 1.8, 0.0, 0.68);
+        let gx = (0.048 * cos(dot(p.xz, vec2<f32>(0.095, 0.052)) - t * 1.35)
+                - 0.036 * cos(dot(p.xz, vec2<f32>(-0.064, 0.118)) - t * 1.08 + 1.7)
+                + (chopA - 0.5) * 0.13 + (chopB - 0.5) * 0.075 + (micro - 0.5) * 0.04) * waveAtten;
+        let gz = (0.032 * cos(dot(p.xz, vec2<f32>(0.095, 0.052)) - t * 1.35)
+                + 0.054 * cos(dot(p.xz, vec2<f32>(-0.064, 0.118)) - t * 1.08 + 1.7)
+                + (chopB - 0.5) * 0.12 - (micro - 0.5) * 0.045) * waveAtten;
+        let deepCol = vec3<f32>(0.008, 0.028, 0.058);
+        let crestCol = vec3<f32>(0.020, 0.064, 0.106);
+        let whitecap = smoothstep(0.84, 0.97, waveH * 0.72 + chopB * 0.34) * waveAtten;
+        o.base = mix(mix(deepCol, crestCol, clamp(waveH, 0.0, 1.0)), vec3<f32>(0.42, 0.48, 0.54), whitecap * 0.35);
+        o.roughness = clamp(0.042 + 0.048 * chopA + lodAA + whitecap * 0.28, 0.038, 0.36);
         o.metallic = 0.02;
-        o.specular = 0.44;
+        o.specular = 0.86;
         o.normal = normalize(vec3<f32>(gx, 1.0, gz));
         return o;
     }

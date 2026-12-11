@@ -1,6 +1,7 @@
-// Records an unbroken single-take hardware path-traced 300m -> 1.66m fly-in video of WalkRT
-// with live per-frame Nanite Cluster-DAG out-of-core streaming, synchronized Golden -> Sunset ->
-// Blue-Hour Dusk -> Filmic Rainy Night transition, crossing bullet trains, and rigged pedestrians.
+// Records the final Phase 1–4 unbroken single-take hardware path-traced 294m -> 1.66m fly-in Master Reel
+// across the 58.98 km² 5-district Tokyo Open World (Tokyo Bay Rainbow Bridge & Container Port -> Railway Viaduct
+// & Crossing Bullet Trains -> Shitamachi Rooftops -> Lantern Alley -> Filmic Rainy-Night Aoyama-Koji with
+// 348 Umbrella Commuters, 4-Wheel Signalized Taxis, Volumetric Clouds, 3D Interior Parallax & Puddle Ripples).
 //
 // Usage:
 //   node tools/record-reel.ts           # Default: 1920x1080 @ 24 fps, native 1.0x converged path tracing (384 frames, 16.0 s)

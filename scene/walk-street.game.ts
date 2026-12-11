@@ -1,21 +1,25 @@
-// WalkRT — Unified Walkable Tokyo City powered by Nanite-style Cluster-DAG Streaming (ThreeRT HW Path Tracer)
+// WalkRT — 58.98 km² Seamless Walkable Tokyo Open World in ThreeRT (HW Path Tracer)
 //
-// ONE continuous 3D Tokyo world uniting 4 scales simultaneously via an out-of-core 410-cluster hierarchical DAG:
-//   1. Aoyama-Koji Walkable Shopping Street (1.66 m eye level: damp porous asphalt, storefronts, Meshy PBR props, rigged walkers)
+// ONE continuous 7.68 km × 7.68 km (58.98 km²) 3D Tokyo world uniting 5 connected districts via
+// Nanite-style Locked-Boundary QEM Cluster-DAG Streaming + 2D World Partition (900 × 256m cells + 225 Auto-HLODs):
+//   1. Aoyama-Koji & Lantern Alley Commercial Core (1.66 m eye level: sliding storefront doors, 348 walkers, 4-wheel traffic)
 //   2. Shitamachi Residential Rooftop Quarter (20 m: kawara tile roofs, rooftop gardens, laundry racks, tripod water tank)
-//   3. Multi-Level Japanese Railway Viaduct Junction (55 m: 6 ground tracks, blue steel viaduct, station canopies, bullet trains)
-//   4. Vast Backlit Tokyo Skyline & Sweeping Curved Shuto Expressway Interchange (275 m aerial to 3.6+ km horizon)
+//   3. Multi-Track Rail Hub & Viaduct Corridor (56 m: 6 ground tracks, blue steel viaduct, station canopies, bullet trains)
+//   4. Midtown High-Rise Financial Towers & Elevated Shuto Loop (294 m aerial skyline, 420 expressway cars)
+//   5. Tokyo Bay Waterfront, Container Port Gantry Cranes, Specular Ocean Waves & 1.99 km Twin-Pylon Rainbow Bay Bridge
 //
 // Controls (click viewport to capture mouse; Esc to release):
-//   W A S D   Walk (1.8 m/s stroll; Shift to jog 4.2 m/s; auto curb step-up & wall collision)
+//   W A S D   Walk (1.8 m/s stroll; Shift to jog 4.2 m/s; seamless entry through open sliding shop doors!)
 //   Mouse     Look around
-//   C         Continuous 300 m -> 1.66 m Unbroken Fly-In Tour (with live lighting sweep & Nanite DAG streaming!)
+//   E         Open / close nearest sliding storefront door (also auto-opens within < 2.2 m proximity!)
+//   B         Board / cycle Vehicle Ride-Along Camera across live moving Tokyo taxis & sedans (with 2-DOF pitch/roll!)
+//   C         Continuous 294 m -> 1.66 m Unbroken Fly-In Tour (with live lighting sweep, Nanite & World Partition streaming!)
 //   1 / 2 / 3 / 4   Golden Hour / Daylight / Blue-Hour Dusk / Filmic Rainy Night (T cycles)
 //   R         Toggle Rain & Wet Puddles (smooth real-time wetness ramp)
-//   V         Cycle curated Hero Viewpoints across all 4 unified city zones
+//   V         Cycle curated Hero Viewpoints across all 5 unified Tokyo districts
 //   G         Toggle Street-Level Guided Walking Stroll
-//   F         Toggle Walking vs Free-Fly camera (Space/E up, Q/Ctrl down)
-//   N         Print live Nanite Cluster-DAG cut & streaming telemetry
+//   F         Toggle Walking vs Free-Fly camera (Space up, Q/Ctrl down)
+//   N         Print live Nanite Cluster-DAG, 58.98 km² World Partition, Rapier Physics & Spatial Audio telemetry
 //   M         Toggle Native 1.0x Built-in Denoiser (default) vs Upscaled MetalFX / DLSS-RR
 
 import {
@@ -38,9 +42,12 @@ import { CrowdSystem, streetGroundHeightAt } from "./crowd.ts";
 import { LivingTokyoSystem, sampleExpresswayCurves } from "./living.ts";
 import { createStreetMaterials, type StreetMaterials } from "./materials.ts";
 import { NaniteClusterDAG } from "./nanite-dag.ts";
+import { PhysicsGameplaySystem } from "./physics-gameplay.ts";
 import { RailwayTrainSystem } from "./railway.ts";
+import { SpatialAudioSystem } from "./spatial-audio.ts";
 import { TrafficSystem } from "./traffic.ts";
 import { EaveDripSystem, WindField } from "./weather-physics.ts";
+import { WorldPartitionStreamer } from "./world-partition.ts";
 
 type Mood = "golden" | "day" | "dusk" | "night";
 
@@ -190,12 +197,13 @@ const HERO_VIEWS: HeroView[] = [
   { name: "Aoyama-Koji Shopping Street (1.66 m)", pos: [-0.35, 1.66, -24.5], target: [0.15, 2.55, 12.0], fov: 47, fly: false },
   { name: "Shitamachi Rooftops & Tripod Tank (20 m)", pos: [74.0, 19.6, 8.0], target: [148.0, 13.5, 42.0], fov: 34, fly: true },
   { name: "Multi-Level Railway Viaduct & Bullet Trains (56 m)", pos: [96.0, 56.0, 10.0], target: [182.0, 8.5, 56.0], fov: 34, fly: true },
-  { name: "Backlit Tokyo Skyline & Shuto Expressway (275 m)", pos: [-195.0, 275.0, -215.0], target: [440.0, 76.0, 440.0], fov: 31, fly: true },
+  { name: "58.98 km² Tokyo Bay Panorama, Rainbow Bridge & Skyline (294 m)", pos: [-235.0, 294.0, -265.0], target: [620.0, 54.0, 195.0], fov: 35.5, fly: true },
+  { name: "Tokyo Bay Container Port, Gantry Cranes & Rainbow Bridge (46 m)", pos: [705.0, 46.0, -210.0], target: [1420.0, 46.0, 185.0], fov: 39, fly: true },
   { name: "Lantern Alley (Yokocho)", pos: [2.2, 1.66, 6.7], target: [18.0, 2.5, 6.7], fov: 47, fly: false },
 ];
 
 // =============================================================================
-// Unbroken Single-Take 274 m -> 1.66 m Continuous Fly-In Spline (Zero Cuts!)
+// Unbroken Single-Take 294 m -> 1.66 m Continuous Fly-In Spline (Zero Cuts!)
 // Fritsch-Butland Monotone Piecewise Cubic Hermite interpolation guarantees C1
 // velocity continuity with strictly zero vertical overshoot when settling onto
 // 1.66 m eye-level walking!
@@ -211,12 +219,12 @@ interface FlyInKeyframe {
 }
 
 const FLYIN_KEYS: FlyInKeyframe[] = [
-  // 0.00 (0.0s): 274 m macro aerial skyline & curved Shuto Expressway (Golden Hour)
-  { u: 0.00, pos: [-195.0, 274.0, -215.0], target: [440.0, 76.0, 440.0], fov: 31.0 },
-  // 0.14 (2.2s): Descending smoothly across southwest Tokyo blocks
-  { u: 0.14, pos: [ -92.0, 168.0, -122.0], target: [335.0, 48.0, 290.0], fov: 32.2 },
+  // 0.00 (0.0s): 294 m 58.98 km² panorama uniting Tokyo Bay, Rainbow Bridge, Port Cranes, Shuto Loop & Skyline
+  { u: 0.00, pos: [-235.0, 294.0, -265.0], target: [620.0, 54.0, 195.0], fov: 35.5 },
+  // 0.14 (2.2s): Descending smoothly across southwest Tokyo blocks while keeping Tokyo Bay & viaduct in view
+  { u: 0.14, pos: [-102.0, 172.0, -130.0], target: [410.0, 46.0, 215.0], fov: 34.4 },
   // 0.24 (3.8s): Sweeping northeast toward multi-level railway junction
-  { u: 0.24, pos: [  16.0,  94.0,  -38.0], target: [225.0, 20.0, 118.0], fov: 33.3 },
+  { u: 0.24, pos: [  16.0,  94.0,  -38.0], target: [225.0, 20.0, 118.0], fov: 33.5 },
   // 0.34 (5.44s): 57 m hero railway viaduct & crossing Shinkansen bullet trains!
   { u: 0.34, pos: [  88.0,  57.0,    6.0], target: [182.0,  9.2,  56.0], fov: 34.0 },
   // 0.43 (6.9s): Banking gently down toward Shitamachi residential rooftops
@@ -321,6 +329,11 @@ let mats: StreetMaterials;
 let lightsGroup: Group;
 let facadeGroup: Group;
 let naniteDag: NaniteClusterDAG | null = null;
+let worldPartition: WorldPartitionStreamer | null = null;
+let physicsGameplay: PhysicsGameplaySystem | null = null;
+let spatialAudio: SpatialAudioSystem | null = null;
+let rideLookYaw = 0;
+let rideLookPitch = 0;
 let mood: Mood = "golden";
 let activePreset: MoodPreset = MOODS.golden;
 let blendActive = false;
@@ -387,6 +400,8 @@ function setView(v: HeroView, camera: PerspectiveCamera) {
 }
 
 function groundHeightAt(x: number, z: number): number {
+  const shop = physicsGameplay?.getContainingShop([x, 1.0, z]);
+  if (shop) return shop.groundY + 0.04;
   return streetGroundHeightAt(x, z);
 }
 
@@ -637,6 +652,7 @@ function blendMood(from: Mood, to: Mood, rawT: number, camera: PerspectiveCamera
 }
 
 function aimCamera(camera: PerspectiveCamera, bobY = 0) {
+  camera.up.set(0, 1, 0);
   camera.position.set(cam.pos[0], cam.pos[1] + bobY, cam.pos[2]);
   const c = Math.cos(cam.pitch);
   camera.lookAt(
@@ -663,8 +679,10 @@ function buildMaterialLookup(M: StreetMaterials): Record<string, MeshStandardMat
 }
 
 function printNaniteTelemetry() {
-  if (!naniteDag) return;
-  console.log(naniteDag.formatSummary(cam.pos));
+  if (naniteDag) console.log(naniteDag.formatSummary(cam.pos));
+  if (worldPartition) console.log(worldPartition.formatSummary(cam.pos, naniteDag?.residentMB ?? 0));
+  if (physicsGameplay) console.log(physicsGameplay.formatSummary(cam.pos));
+  if (spatialAudio) console.log(spatialAudio.formatSummary());
 }
 
 function buildScene(room: string) {
@@ -723,11 +741,16 @@ function buildScene(room: string) {
     1080,
   );
 
-  // 2. Dynamic Live Systems: Crossing Bullet Trains + Shuto Expressway Vehicles + 348-Agent Hybrid Crowd + 4-Wheel Signalized Traffic + Unified Wind Field
+  // 2. 58.98 km² 2D World Partition Streamer (Tokyo Bay Waterfront, Rainbow Bridge, Auto-HLODs & Demand-Paged VT Pool)
+  worldPartition = new WorldPartitionStreamer(scene, mats);
+
+  // 3. Dynamic Live Systems: Trains + Shuto Traffic + 348-Agent Crowd + 4-Wheel Traffic + Rapier 3D Doors/Props + Ray-Traced Spatial Audio
   trainSystem = new RailwayTrainSystem(scene, mats);
   livingCity = new LivingTokyoSystem(scene, mats, sampleExpresswayCurves(), false);
   crowdSystem = new CrowdSystem(scene);
   trafficSystem = new TrafficSystem(scene, mats);
+  physicsGameplay = new PhysicsGameplaySystem(scene, mats);
+  spatialAudio = new SpatialAudioSystem();
   windField = new WindField(scene, mats);
   windField.update(0, curRain);
 
@@ -739,7 +762,7 @@ function buildScene(room: string) {
       initialView.pos = [coords[0], coords[1], coords[2]];
     }
   }
-  const camera = new PerspectiveCamera(initialView.fov, 16 / 9, 0.05, 5000);
+  const camera = new PerspectiveCamera(initialView.fov, 16 / 9, 0.05, 12000);
   camera.name = "camera";
   setView(initialView, camera);
   scene.add(camera);
@@ -801,12 +824,16 @@ function buildScene(room: string) {
       if (livingCity) livingCity.update(stepDt, nightMode);
       if (crowdSystem) crowdSystem.update(stepDt, cam.pos, curRain, sssNits, sunElevF);
       if (trafficSystem) trafficSystem.update(stepDt, crowdSystem, curRain, nightMode);
+      if (physicsGameplay) physicsGameplay.update(stepDt, cam.pos, !cam.fly && !cam.flyIn);
     }
     if (windField) windField.update(simElapsedSec, curRain);
   }
 
-  // Stream initial DAG cut for starting camera pose so frame 0 has zero missing foreground clusters
+  // Stream initial DAG + 58.98 km² World Partition cuts for starting camera pose so frame 0 has zero missing foreground or horizon cells
   naniteDag.flushImmediate(camera);
+  worldPartition.flushImmediate(camera, curNightFactor > 0.35, naniteDag.residentMB);
+  physicsGameplay.update(0, cam.pos, !cam.fly && !cam.flyIn);
+  spatialAudio.update(0, simElapsedSec, cam.pos, cam.yaw, curRain, physicsGameplay, trafficSystem, trainSystem, true);
   updateLightIntensities(activePreset, mood === "day" && !blendActive ? 0 : 1, cam.pos);
   syncCrowdAndTrafficZeroDt();
   printNaniteTelemetry();
@@ -884,20 +911,54 @@ export default defineGame<Record<string, never>>({
     C: "toggleFlyIn",
     G: "toggleTour",
     F: "toggleFly",
+    E: "interactDoor",
+    B: "toggleRideVehicle",
     N: "logNaniteStats",
     M: "toggleDenoiser",
   },
   on: {
     set_camera: (w, payload: unknown) => {
-      const pl = payload as { pos: V3; target: V3; fov?: number; flushNanite?: boolean } | undefined;
+      const pl = payload as { pos: V3; target: V3; fov?: number; flushNanite?: boolean; walkMode?: boolean } | undefined;
       if (!pl?.pos || !pl?.target) return;
       cam.tour = false;
       cam.flyIn = false;
-      setView({ name: "Custom", pos: pl.pos, target: pl.target, fov: pl.fov ?? w.camera.fov, fly: true }, w.camera);
+      physicsGameplay?.setRideVehicle(null);
+      setView({ name: "Custom", pos: pl.pos, target: pl.target, fov: pl.fov ?? w.camera.fov, fly: !pl.walkMode }, w.camera);
       updateLightIntensities(activePreset, mood === "day" && !blendActive ? 0 : 1, cam.pos);
       if (pl.flushNanite) {
         if (naniteDag) naniteDag.flushImmediate(w.camera);
+        if (worldPartition) worldPartition.flushImmediate(w.camera, curNightFactor > 0.35, naniteDag?.residentMB ?? 0);
+        if (physicsGameplay) physicsGameplay.update(0, cam.pos, Boolean(pl.walkMode));
+        if (spatialAudio && physicsGameplay) {
+          spatialAudio.update(0, simElapsedSec, cam.pos, cam.yaw, curRain, physicsGameplay, trafficSystem, trainSystem, true);
+        }
         syncCrowdAndTrafficZeroDt();
+      }
+    },
+    set_door_state: (_w, payload: unknown) => {
+      const pl = payload as { shopId?: string; mode?: "auto" | "open" | "closed"; snap?: boolean } | undefined;
+      if (!pl?.shopId || !pl?.mode || !physicsGameplay) return;
+      physicsGameplay.setDoorState(pl.shopId, pl.mode, pl.snap ?? true);
+      if (spatialAudio) {
+        spatialAudio.update(0, simElapsedSec, cam.pos, cam.yaw, curRain, physicsGameplay, trafficSystem, trainSystem, true);
+      }
+    },
+    set_ride_vehicle: (w, payload: unknown) => {
+      const pl = payload as { index?: number | null } | undefined;
+      if (!physicsGameplay || pl === undefined) return;
+      cam.flyIn = false;
+      cam.tour = false;
+      physicsGameplay.setRideVehicle(pl.index ?? null);
+      rideLookYaw = 0;
+      rideLookPitch = 0;
+      if (physicsGameplay.isRidingVehicle) {
+        cam.fly = false;
+        w.camera.fov = 52;
+        const pose = physicsGameplay.applyRideCamera(trafficSystem, w.camera, 0, 0);
+        if (pose) cam.pos = [...pose.pos];
+      } else {
+        w.camera.fov = 47;
+        aimCamera(w.camera);
       }
     },
     set_flyin: (w, payload: unknown) => {
@@ -905,6 +966,7 @@ export default defineGame<Record<string, never>>({
       if (typeof pl?.u !== "number") return;
       cam.tour = false;
       cam.flyIn = false;
+      physicsGameplay?.setRideVehicle(null);
       const pose = sampleFlyInPose(pl.u);
       setView({ name: "FlyIn", pos: pose.pos, target: pose.target, fov: pose.fov, fly: true }, w.camera);
       blendMood(pose.mood.from, pose.mood.to, pose.mood.t, w.camera);
@@ -912,11 +974,15 @@ export default defineGame<Record<string, never>>({
         if (pl.flush) naniteDag.flushImmediate(w.camera);
         else naniteDag.update(w.camera, pl.dt ?? 1 / 24);
       }
+      if (worldPartition) {
+        if (pl.flush) worldPartition.flushImmediate(w.camera, curNightFactor > 0.35, naniteDag?.residentMB ?? 0);
+        else worldPartition.update(w.camera, pl.dt ?? 1 / 24, curNightFactor > 0.35, naniteDag?.residentMB ?? 0);
+      }
       syncCrowdAndTrafficZeroDt();
     },
     advance_flyin_sim: (w, payload: unknown) => {
-      // Fast-forwards `steps` simulation ticks (camera, mood, Nanite DAG streaming, trains, crowd & traffic) without GPU ray passes;
-      // used by `--smoke` to test the exact 384-tick progressive streaming state at key moments along the flight.
+      // Fast-forwards `steps` simulation ticks (camera, mood, Nanite DAG + World Partition streaming, trains, crowd & traffic)
+      // without GPU ray passes; used by `--smoke` to test the exact 384-tick progressive streaming state.
       const pl = payload as { steps?: number; dt?: number } | undefined;
       const steps = Math.max(0, Math.round(pl?.steps ?? 0));
       const stepDt = pl?.dt ?? 1 / 24;
@@ -928,6 +994,7 @@ export default defineGame<Record<string, never>>({
         setView({ name: "FlyIn", pos: pose.pos, target: pose.target, fov: pose.fov, fly: true }, w.camera);
         blendMood(pose.mood.from, pose.mood.to, pose.mood.t, w.camera);
         if (naniteDag) naniteDag.update(w.camera, stepDt);
+        if (worldPartition) worldPartition.update(w.camera, stepDt, curNightFactor > 0.35, naniteDag?.residentMB ?? 0);
         if (trainSystem) trainSystem.update(simElapsedSec + trainTimeOffset);
         if (livingCity) livingCity.update(stepDt, curNightFactor > 0.35);
         if (crowdSystem) {
@@ -936,27 +1003,37 @@ export default defineGame<Record<string, never>>({
         if (trafficSystem) {
           trafficSystem.update(stepDt, crowdSystem, curRain, curNightFactor > 0.35);
         }
+        if (physicsGameplay) physicsGameplay.update(stepDt, cam.pos, false);
+        if (spatialAudio && physicsGameplay) {
+          spatialAudio.update(stepDt, simElapsedSec, cam.pos, cam.yaw, curRain, physicsGameplay, trafficSystem, trainSystem);
+        }
         if (windField) windField.update(simElapsedSec, curRain);
       }
       printNaniteTelemetry();
     },
     advance_street_sim: (_w, payload: unknown) => {
-      // Fast-forwards coupled Phase 3 pedestrian crowd + signalized vehicle traffic simulation by `steps * dt` seconds
-      // without moving a custom diagnostic camera!
+      // Fast-forwards coupled Phase 3-4 pedestrian crowd + vehicle traffic + Rapier doors/props + spatial audio simulation
       const pl = payload as { steps?: number; dt?: number } | undefined;
-      const steps = Math.max(0, Math.round(pl?.steps ?? 0));
-      const stepDt = pl?.dt ?? 1 / 30;
+      const rawSteps = Math.max(0, Math.round(pl?.steps ?? 0));
+      const rawDt = pl?.dt ?? 1 / 30;
+      const totalSec = rawSteps * rawDt;
+      const steps = rawSteps > 50 ? 50 : rawSteps;
+      const stepDt = steps > 0 ? Math.min(0.2, totalSec / steps) : rawDt;
       const sssNits = currentSssNits(activePreset);
       const sunElevF = currentSunElevFactor(activePreset);
       const nightMode = curNightFactor > 0.35;
       for (let s = 0; s < steps; s++) {
         simElapsedSec += stepDt;
-        if (trainSystem) trainSystem.update(simElapsedSec + trainTimeOffset);
         if (livingCity) livingCity.update(stepDt, nightMode);
         if (crowdSystem) crowdSystem.update(stepDt, cam.pos, curRain, sssNits, sunElevF);
         if (trafficSystem) trafficSystem.update(stepDt, crowdSystem, curRain, nightMode);
-        if (windField) windField.update(simElapsedSec, curRain);
       }
+      if (trainSystem) trainSystem.update(simElapsedSec + trainTimeOffset);
+      if (physicsGameplay) physicsGameplay.update(stepDt, cam.pos, !cam.fly && !cam.flyIn);
+      if (spatialAudio && physicsGameplay) {
+        spatialAudio.update(stepDt, simElapsedSec, cam.pos, cam.yaw, curRain, physicsGameplay, trafficSystem, trainSystem, true);
+      }
+      if (windField) windField.update(simElapsedSec, curRain);
     },
     set_mood_blend: (w, payload: unknown) => {
       const pl = payload as { from?: Mood; to?: Mood; t?: number } | undefined;
@@ -1021,17 +1098,20 @@ export default defineGame<Record<string, never>>({
     nextView: (w) => {
       cam.tour = false;
       cam.flyIn = false;
+      physicsGameplay?.setRideVehicle(null);
       cam.viewIdx = (cam.viewIdx + 1) % HERO_VIEWS.length;
       const v = HERO_VIEWS[cam.viewIdx];
       setView(v, w.camera);
       updateLightIntensities(activePreset, mood === "day" && !blendActive ? 0 : 1, cam.pos);
       if (naniteDag) naniteDag.flushImmediate(w.camera);
+      if (worldPartition) worldPartition.flushImmediate(w.camera, curNightFactor > 0.35, naniteDag?.residentMB ?? 0);
       console.log(`WalkRT · View ${cam.viewIdx + 1}/${HERO_VIEWS.length}: ${v.name}`);
       printNaniteTelemetry();
     },
     toggleFlyIn: (w) => {
       cam.flyIn = !cam.flyIn;
       cam.tour = false;
+      physicsGameplay?.setRideVehicle(null);
       if (cam.flyIn) {
         cam.flyInT = 0;
         trainTimeOffset = -simElapsedSec - FLYIN_RAIL_CROSS_SEC;
@@ -1040,7 +1120,8 @@ export default defineGame<Record<string, never>>({
         setView({ name: "FlyIn", pos: pose.pos, target: pose.target, fov: pose.fov, fly: true }, w.camera);
         blendMood(pose.mood.from, pose.mood.to, pose.mood.t, w.camera);
         if (naniteDag) naniteDag.flushImmediate(w.camera);
-        console.log("WalkRT · Unbroken 300m → 1.66m Continuous Fly-In Tour STARTED (Nanite DAG streaming active)");
+        if (worldPartition) worldPartition.flushImmediate(w.camera, curNightFactor > 0.35, naniteDag?.residentMB ?? 0);
+        console.log("WalkRT · Unbroken 294m → 1.66m Continuous Fly-In Tour STARTED (Nanite + 58.98 km² World Partition active)");
         printNaniteTelemetry();
       } else {
         cam.fly = false;
@@ -1051,6 +1132,7 @@ export default defineGame<Record<string, never>>({
       cam.tour = !cam.tour;
       cam.flyIn = false;
       cam.fly = false;
+      physicsGameplay?.setRideVehicle(null);
       cam.tourT = 0;
       console.log(`WalkRT · Street Guided Stroll ${cam.tour ? "ON" : "OFF"}`);
     },
@@ -1058,7 +1140,36 @@ export default defineGame<Record<string, never>>({
       cam.fly = !cam.fly;
       cam.tour = false;
       cam.flyIn = false;
+      physicsGameplay?.setRideVehicle(null);
       console.log(`WalkRT · Camera mode=${cam.fly ? "Free-Fly" : "Walking (1.66 m eye)"}`);
+    },
+    interactDoor: () => {
+      if (!physicsGameplay) return;
+      const d = physicsGameplay.interactNearestDoor(cam.pos);
+      if (d) {
+        console.log(`WalkRT · Sliding Storefront Door [${d.label}]: ${d.targetOpen > 0.5 ? "OPENING" : "CLOSING"}`);
+      } else {
+        console.log("WalkRT · Move within 3.6 m of a ground-floor shop door (Cafe, Bookstore, Gallery, Ramen) to slide open/close");
+      }
+    },
+    toggleRideVehicle: (w) => {
+      if (!physicsGameplay) return;
+      cam.flyIn = false;
+      cam.tour = false;
+      const boarded = physicsGameplay.cycleRideVehicle(trafficSystem, cam.pos);
+      rideLookYaw = 0;
+      rideLookPitch = 0;
+      if (boarded) {
+        cam.fly = false;
+        w.camera.fov = 52;
+        const pose = physicsGameplay.applyRideCamera(trafficSystem, w.camera, 0, 0);
+        if (pose) cam.pos = [...pose.pos];
+        console.log(`WalkRT · Boarded vehicle ${boarded.id} (${boarded.kind}) — press B to cycle vehicles or unboard`);
+      } else {
+        w.camera.fov = 47;
+        aimCamera(w.camera);
+        console.log("WalkRT · Unboarded vehicle — back to 1.66 m street walking");
+      }
     },
     toggleDenoiser: () => setDenoiser(!metalfx),
   },
@@ -1102,6 +1213,10 @@ export default defineGame<Record<string, never>>({
       cam.pitch = st.pitch;
       bobY = Math.sin(cam.tourT * 6.2) * 0.015;
       aimCamera(f.camera, bobY);
+    } else if (physicsGameplay?.isRidingVehicle) {
+      const inp = f.input;
+      rideLookYaw += inp.look.dx;
+      rideLookPitch = Math.max(-0.75, Math.min(0.65, rideLookPitch - inp.look.dy));
     } else {
       const inp = f.input;
       cam.yaw += inp.look.dx;
@@ -1110,14 +1225,14 @@ export default defineGame<Record<string, never>>({
       const mv = inp.move;
       const moving = Math.hypot(mv.x, mv.y) > 0.01;
       if (cam.fly) {
-        if (inp.wheel) cam.flySpeed = Math.max(2, Math.min(160, cam.flySpeed * Math.pow(1.3, inp.wheel)));
+        if (inp.wheel) cam.flySpeed = Math.max(2, Math.min(320, cam.flySpeed * Math.pow(1.3, inp.wheel)));
         const speed = cam.flySpeed * (inp.down("Shift") ? 4 : 1) * dt;
         const fx = Math.cos(cam.yaw) * Math.cos(cam.pitch);
         const fy = Math.sin(cam.pitch);
         const fz = Math.sin(cam.yaw) * Math.cos(cam.pitch);
         const rx = -Math.sin(cam.yaw);
         const rz = Math.cos(cam.yaw);
-        const up = (inp.down("Space") || inp.down("E") ? 1 : 0) - (inp.down("Q") || inp.down("ControlLeft") ? 1 : 0);
+        const up = (inp.down("Space") ? 1 : 0) - (inp.down("Q") || inp.down("ControlLeft") ? 1 : 0);
         cam.pos = [
           cam.pos[0] + (fx * mv.y + rx * mv.x) * speed,
           Math.max(0.5, cam.pos[1] + (fy * mv.y + up) * speed),
@@ -1133,7 +1248,9 @@ export default defineGame<Record<string, never>>({
         const rz = Math.cos(cam.yaw);
         const nx = cam.pos[0] + (fx * mv.y + rx * mv.x) * speed;
         const nz = cam.pos[2] + (fz * mv.y + rz * mv.x) * speed;
-        const [cx, cz] = clampWalkPos(nx, nz);
+        const [cx, cz] = physicsGameplay
+          ? physicsGameplay.resolvePlayerWalk(cam.pos[0], cam.pos[2], nx, nz)
+          : clampWalkPos(nx, nz);
         const stepDist = Math.hypot(cx - cam.pos[0], cz - cam.pos[2]);
         const targetEye = groundHeightAt(cx, cz) + 1.66;
         cam.eyeY += (targetEye - cam.eyeY) * Math.min(1, dt * 10);
@@ -1164,13 +1281,7 @@ export default defineGame<Record<string, never>>({
       if (Math.abs(scene.rain - curRain) > 5e-4) scene.rain = curRain;
     }
 
-    // 3. Evaluate Nanite Cluster-DAG screen-space error cut & stream out-of-core pages
-    if (naniteDag) {
-      naniteDag.update(f.camera, dt);
-    }
-    updateLightIntensities(preset, mood === "day" && !blendActive ? 0 : 1, cam.pos);
-
-    // 4. Live animated bullet trains + Shuto Expressway traffic + 348-agent hybrid crowd + 4-wheel signalized street traffic + Unified Gusting Wind Field
+    // 3. Live animated trains + Shuto traffic + 348-agent crowd + 4-wheel street traffic + Rapier doors/props + Spatial Audio + Wind
     const nightMode = curNightFactor > 0.35;
     if (trainSystem) {
       trainSystem.update(simElapsedSec + trainTimeOffset);
@@ -1184,9 +1295,32 @@ export default defineGame<Record<string, never>>({
     if (trafficSystem) {
       trafficSystem.update(dt, crowdSystem, curRain, nightMode);
     }
+    if (physicsGameplay?.isRidingVehicle) {
+      const pose = physicsGameplay.applyRideCamera(trafficSystem, f.camera, rideLookYaw, rideLookPitch);
+      if (pose) {
+        cam.pos = [...pose.pos];
+        cam.eyeY = pose.pos[1];
+      }
+    }
+    if (physicsGameplay) {
+      physicsGameplay.update(dt, cam.pos, !cam.fly && !cam.flyIn && !physicsGameplay.isRidingVehicle);
+    }
+    if (spatialAudio && physicsGameplay) {
+      const activeYaw = physicsGameplay.isRidingVehicle ? cam.yaw + rideLookYaw : cam.yaw;
+      spatialAudio.update(dt, simElapsedSec, cam.pos, activeYaw, curRain, physicsGameplay, trafficSystem, trainSystem);
+    }
     if (windField) {
       windField.update(f.time, curRain);
     }
+
+    // 4. Evaluate Nanite Cluster-DAG + 58.98 km² World Partition cuts & bounded memory budget
+    if (naniteDag) {
+      naniteDag.update(f.camera, dt);
+    }
+    if (worldPartition) {
+      worldPartition.update(f.camera, dt, nightMode, naniteDag?.residentMB ?? 0);
+    }
+    updateLightIntensities(preset, mood === "day" && !blendActive ? 0 : 1, cam.pos);
 
     // 5. Subtle lantern shimmer at dusk/night
     if (curNightFactor > 0.25 && f.time > 0.001) {

@@ -746,9 +746,14 @@ export function buildHeroBuilding(
     frameB.box(xShopFace - 0.05, groundY + 0.05, doorZ0 + 0.04, xShopFace + 0.05, groundY + 0.24, doorZ1 - 0.04, 1);
     brassB.cylinder(xShopFace + dir * 0.07, groundY + 0.88, doorZ0 + 0.14, 0.014, 0.014, 0.36, 8);
   } else {
-    // Open welcoming door swung inward along doorZ1 jam (walk seamlessly from street into Café / Bookstore / Ramen / Lobby!)
-    frameB.box(xShopFace - dir * 0.92, groundY + 0.06, doorZ1 - 0.12, xShopFace - dir * 0.04, transomY - 0.04, doorZ1 - 0.05, 1);
-    brassB.cylinder(xShopFace - dir * 0.80, groundY + 0.92, doorZ1 - 0.15, 0.014, 0.014, 0.34, 8);
+    // M8: Precision bronze/cedar sliding storefront door guide tracks (top header track + recessed brass threshold rail).
+    // The movable Rapier-backed wooden-lattice & glass sliding door leaf is instantiated dynamically in PhysicsGameplaySystem
+    // (`scene/physics-gameplay.ts`) so approaching within < 2.2 m or pressing `E` physically slides the door open!
+    const xSlide = xShopFace + dir * 0.055;
+    const trackZ0 = Math.max(shopZ0 + 0.04, doorZ0 - doorW - 0.06);
+    const trackZ1 = doorZ1 + 0.04;
+    frameB.box(xSlide - 0.032, transomY - 0.045, trackZ0, xSlide + 0.032, transomY + 0.02, trackZ1, 1);
+    brassB.box(xSlide - 0.018, groundY + 0.034, trackZ0, xSlide + 0.018, groundY + 0.046, trackZ1, 1);
 
     // M9: Rectangular Doorway & Storefront Window Light Portals guiding outdoor sky NEE directly into the interior!
     // RectAreaLight local -Z points inward (`rotY = +PI/2` -> -X for West shops; `-PI/2` -> +X for East shops).

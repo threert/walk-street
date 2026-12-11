@@ -8,6 +8,7 @@ import type { StreetMaterials } from "./materials.ts";
 import { placeMeshyBuilding, type MeshyBuildingId } from "./meshy-buildings.ts";
 import { recordInteriorWindows } from "./modular-facades.ts";
 import { isClearOfRailway } from "./railway.ts";
+import { isInnerNaniteCoreOwned, isTokyoBayBasinOrPort, WORLD_MAX, WORLD_MIN } from "./world-layout.ts";
 
 /** Adds a sculpted iconic Tokyo skyscraper (supports tapered Toranomon tower, rounded twin-peak, finned slab & stepped crown). */
 function addTokyoLandmarkTower(
@@ -316,8 +317,17 @@ export function buildShinjukuSkyline(batch: MaterialBatcher, parent: Object3D, M
   const rng = makeRng(20261210);
   const skyBatch = new MaterialBatcher();
 
-  // 1. Vast DRY matte dark urban ground slab out to 4.5 km (ZERO wet puddles leaking around railway piers!)
-  batch.get(M.urbanDryAsphalt).box(-3200, -0.55, -3200, 4800, -0.22, 4800, 16);
+  // 1. Mainland DRY matte dark urban ground slabs across [-3840, +3840]², carved cleanly around the Tokyo Bay ocean basin
+  //    so the normal-mapped bay water at y = -0.18 m is 100% unobstructed!
+  const dryGround = batch.get(M.urbanDryAsphalt);
+  // Far-west mainland (-3840..-1536 across full Z)
+  dryGround.box(WORLD_MIN, -0.55, WORLD_MIN, -1536, -0.22, WORLD_MAX, 8);
+  // Central mainland (-1536..+768 north of southern bay seawall z = -768)
+  dryGround.box(-1536, -0.55, -768, 768, -0.22, WORLD_MAX, 10);
+  // Northeast financial mainland (+768..+1792 north of harbor seawall z = +368)
+  dryGround.box(768, -0.55, 368, 1792, -0.22, WORLD_MAX, 6);
+  // Far-northeast mainland (+1792..+3840 north of z = +1280)
+  dryGround.box(1792, -0.55, 1280, WORLD_MAX, -0.22, WORLD_MAX, 6);
 
   // 2. MONUMENTAL BACKLIT TOKYO SKYLINE CLUSTER (distance ~1,050..1,750 m along NE horizon — matches rewind_f01!)
   // Carefully positioned at distance >= 1,050 m so Shot 2 (Shitamachi rooftops) sees soft hazy horizon, NOT looming dark towers!
@@ -438,6 +448,8 @@ export function buildShinjukuSkyline(batch: MaterialBatcher, parent: Object3D, M
 
       const ox = gx + rng.range(-4.0, 4.0);
       const oz = gz + rng.range(-4.0, 4.0);
+      // Outer districts & Tokyo Bay Waterfront are owned and demand-streamed by WorldPartitionStreamer (M7)
+      if (!isInnerNaniteCoreOwned(ox, oz) || isTokyoBayBasinOrPort(ox, oz)) continue;
       if (!isClearOfRailway(ox, oz, 11.0) || !isClearOfExpressway(ox, oz)) continue;
 
       // Rich blend of broad 4-7 story Japanese apartment slabs + kawara-roofed residential clusters!
@@ -509,54 +521,5 @@ export function buildShinjukuSkyline(batch: MaterialBatcher, parent: Object3D, M
       im.instanceMatrix.needsUpdate = true;
       parent.add(im);
     }
-  }
-
-  // =========================================================================
-  // 4. ULTRA-LIGHTWEIGHT FAR HORIZON TOKYO SPRAWL RING (1.5 km -> 3.6 km!)
-  //    100% eliminates ANY bare ground slab edge on upper-left or upper-right of the 300 m Aerial View!
-  // =========================================================================
-  const farMb = new MultiMatBuilder();
-  const fw = farMb.get(M.tokyoMidGrey);
-  const fr = farMb.get(M.shitamachiRoofMembrane);
-  fw.box(-14, 0, -12, 14, 18, 12, 6);
-  fr.box(-14.1, 18, -12.1, 14.1, 18.6, 12.1, 6);
-  const farParts = farMb.buildParts().parts;
-  const farBlocks: { x: number; z: number; sx: number; sy: number; sz: number; tint: number }[] = [];
-
-  for (let gx = -1000; gx <= 3800; gx += 46) {
-    for (let gz = -800; gz <= 3800; gz += 46) {
-      // Skip inner region already densely populated by high-detail carpet above
-      if (gx >= -1080 && gx <= 1520 && gz >= -960 && gz <= 1620) continue;
-      // Only populate forward/flanking horizon visible from View 1 looking NE (+X, +Z)
-      if (gx + gz < -250) continue;
-      const dist = Math.hypot(gx + 200, gz + 200);
-      if (dist > 4400) continue;
-      const hVar = dist < 2400 ? rng.range(0.75, 2.8) : rng.range(0.65, 2.3);
-      farBlocks.push({
-        x: gx + rng.range(-13, 13),
-        z: gz + rng.range(-13, 13),
-        sx: rng.range(0.75, 1.65),
-        sy: hVar,
-        sz: rng.range(0.75, 1.65),
-        tint: rng.pick(wallTints),
-      });
-    }
-  }
-  for (let pi = 0; pi < farParts.length; pi++) {
-    const part = farParts[pi];
-    const im = new InstancedMesh(part.geometry, part.material, farBlocks.length);
-    im.name = `tokyo_far_horizon_p${pi}`;
-    const arr = im.instanceMatrix.array as Float32Array;
-    for (let i = 0; i < farBlocks.length; i++) {
-      const it = farBlocks[i];
-      const o = i * 16;
-      arr[o + 0] = it.sx; arr[o + 1] = 0;     arr[o + 2] = 0;     arr[o + 3] = 0;
-      arr[o + 4] = 0;     arr[o + 5] = it.sy; arr[o + 6] = 0;     arr[o + 7] = 0;
-      arr[o + 8] = 0;     arr[o + 9] = 0;     arr[o + 10] = it.sz; arr[o + 11] = 0;
-      arr[o + 12] = it.x; arr[o + 13] = -0.3; arr[o + 14] = it.z; arr[o + 15] = 1;
-      if (pi === 0) im.setColorAt(i, new Color(it.tint));
-    }
-    im.instanceMatrix.needsUpdate = true;
-    parent.add(im);
   }
 }

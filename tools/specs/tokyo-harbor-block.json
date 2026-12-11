@@ -1,0 +1,156 @@
+{
+  "blockId": "tokyo_harbor_pier_block_04",
+  "title": "Kaigan Pier 4 — Stepped Maritime Commercial & Waterfront Block",
+  "district": "tokyo_bay",
+  "seed": 20261211,
+  "roadNetwork": {
+    "nsBoulevard": {
+      "centerX": 0.0,
+      "minZ": -42.0,
+      "maxZ": 42.0,
+      "carriagewayWidthM": 8.6,
+      "crownHeightM": 0.068,
+      "gutterWidthM": 0.42,
+      "curbWidthM": 0.36,
+      "curbHeightM": 0.16,
+      "sidewalkWidthM": 3.4
+    },
+    "harborQuay": {
+      "quayStartX": 25.8,
+      "quayEndX": 33.4,
+      "waterEndX": 68.0,
+      "minZ": -42.0,
+      "maxZ": 42.0,
+      "deckY": 0.16,
+      "waterY": -1.15
+    }
+  },
+  "parcels": [
+    {
+      "id": "P1_maritime_exchange",
+      "label": "Tokyo Maritime Exchange Stepped Tower",
+      "archetype": "maritime_exchange_tower",
+      "bounds": [-23.5, -33.5, -8.8, -13.5],
+      "floors": 8,
+      "floorHeightM": 3.45,
+      "facadePalette": "precast_ivory",
+      "windowRecessM": 0.24,
+      "roofSteps": 3,
+      "balconies": true,
+      "rooftopHvacCount": 3
+    },
+    {
+      "id": "P2_kaigan_gallery",
+      "label": "Kaigan Design & Chart House",
+      "archetype": "harbor_office_stepped",
+      "bounds": [-22.8, -11.2, -8.8, 7.8],
+      "floors": 6,
+      "floorHeightM": 3.35,
+      "facadePalette": "terracotta_tile",
+      "windowRecessM": 0.22,
+      "roofSteps": 2,
+      "balconies": true,
+      "rooftopHvacCount": 2
+    },
+    {
+      "id": "P3_harbor_loft",
+      "label": "Shibaura Red-Brick Warehouse Loft",
+      "archetype": "brick_warehouse_loft",
+      "bounds": [-23.2, 10.2, -8.8, 31.0],
+      "floors": 5,
+      "floorHeightM": 3.55,
+      "facadePalette": "harbor_brick",
+      "windowRecessM": 0.26,
+      "roofSteps": 3,
+      "balconies": true,
+      "rooftopHvacCount": 2
+    },
+    {
+      "id": "P4_pier_bistro",
+      "label": "Minato Corner Roastery & Terrace",
+      "archetype": "corner_cafe_terraced",
+      "bounds": [8.8, -33.0, 24.4, -14.2],
+      "floors": 5,
+      "floorHeightM": 3.30,
+      "facadePalette": "warm_limestone",
+      "windowRecessM": 0.22,
+      "roofSteps": 3,
+      "balconies": true,
+      "rooftopHvacCount": 2
+    },
+    {
+      "id": "P5_bayview_residences",
+      "label": "Bayview Stepped Condominiums",
+      "archetype": "coastal_residences",
+      "bounds": [8.8, -11.6, 24.8, 9.4],
+      "floors": 7,
+      "floorHeightM": 3.20,
+      "facadePalette": "slate_ceramic",
+      "windowRecessM": 0.24,
+      "roofSteps": 3,
+      "balconies": true,
+      "rooftopHvacCount": 3
+    },
+    {
+      "id": "P6_harbormaster_pavilion",
+      "label": "Harbormaster Control & Observation Pavilion",
+      "archetype": "port_control_pavilion",
+      "bounds": [8.8, 11.8, 24.6, 31.2],
+      "floors": 6,
+      "floorHeightM": 3.40,
+      "facadePalette": "precast_ivory",
+      "windowRecessM": 0.24,
+      "roofSteps": 3,
+      "balconies": true,
+      "rooftopHvacCount": 2
+    }
+  ],
+  "props": [
+    { "id": "prop_lamp_w1", "kind": "street_lamp", "x": -5.35, "z": -24.0 },
+    { "id": "prop_lamp_w2", "kind": "street_lamp", "x": -5.35, "z": -4.0 },
+    { "id": "prop_lamp_w3", "kind": "street_lamp", "x": -5.35, "z": 16.0 },
+    { "id": "prop_lamp_e1", "kind": "street_lamp", "x": 5.35, "z": -16.0 },
+    { "id": "prop_lamp_e2", "kind": "street_lamp", "x": 5.35, "z": 4.0 },
+    { "id": "prop_lamp_e3", "kind": "street_lamp", "x": 5.35, "z": 24.0 },
+    { "id": "prop_planter_01", "kind": "tree_planter", "x": -5.65, "z": -13.5 },
+    { "id": "prop_planter_02", "kind": "tree_planter", "x": -5.65, "z": 8.5 },
+    { "id": "prop_planter_03", "kind": "tree_planter", "x": 5.65, "z": -25.0 },
+    { "id": "prop_planter_04", "kind": "tree_planter", "x": 5.65, "z": 11.2 },
+    { "id": "prop_kiosk_01", "kind": "vending_kiosk", "x": -7.85, "z": -12.3 },
+    { "id": "prop_kiosk_02", "kind": "vending_kiosk", "x": 7.85, "z": -12.9 },
+    { "id": "prop_bollard_q1", "kind": "mooring_bollard", "x": 32.5, "z": -22.0 },
+    { "id": "prop_bollard_q2", "kind": "mooring_bollard", "x": 32.5, "z": -6.0 },
+    { "id": "prop_bollard_q3", "kind": "mooring_bollard", "x": 32.5, "z": 10.0 },
+    { "id": "prop_bollard_q4", "kind": "mooring_bollard", "x": 32.5, "z": 26.0 }
+  ],
+  "qaGates": {
+    "maxGroundContactGapM": 0.0,
+    "maxFootprintOverlaps": 0,
+    "minRoofSteps": 2,
+    "minWindowRecessM": 0.16,
+    "minUniqueNormalBins": 12,
+    "minNormalEntropyBits": 2.45,
+    "maxTriangles": 120000,
+    "maxGeometryMB": 16.0,
+    "minMeanLuminance": 0.06,
+    "maxMeanLuminance": 0.78,
+    "minContrastStdDev": 0.055,
+    "maxClippedHighlightRatio": 0.06
+  },
+  "inspectionViews": [
+    {
+      "id": "primary_street_harbor",
+      "position": [1.8, 13.5, -49.0],
+      "target": [-1.5, 10.2, 16.0],
+      "fov": 44,
+      "spp": 36
+    },
+    {
+      "id": "waterfront_quay_overview",
+      "position": [52.0, 26.0, -44.0],
+      "target": [2.0, 10.5, 6.0],
+      "fov": 40,
+      "spp": 28
+    }
+  ]
+}

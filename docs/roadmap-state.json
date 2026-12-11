@@ -1,9 +1,10 @@
 {
   "startedAt": "2026-12-11T12:28:00+08:00",
-  "updatedAt": "2026-12-11T22:29:00+08:00",
+  "updatedAt": "2026-12-12T00:28:00+08:00",
   "supervisorSessionId": "443dde47-8c57-4875-82ac-3092010e0f2d",
   "currentPhase": 4,
-  "currentMilestone": "M7",
+  "currentMilestone": "M8",
+  "status": "completed",
   "milestones": {
     "M1": {
       "phase": 1,
@@ -198,7 +199,97 @@
         "out/verify/m6_wet_headlamps_tirespray.png"
       ]
     },
-    "M7": { "phase": 4, "title": "50+ km2 2D World Partition, Auto-HLOD & Virtual Material Streaming", "status": "pending" },
-    "M8": { "phase": 4, "title": "Rapier Physics, Ray-Traced Spatial Audio, AI World Compiler & Final Reel", "status": "pending" }
+    "M7": {
+      "phase": 4,
+      "title": "50+ km2 2D World Partition, Auto-HLOD & Virtual Material Streaming",
+      "status": "done",
+      "completedAt": "2026-12-12T00:28:00+08:00",
+      "engineCommit": "a528392",
+      "metrics": {
+        "worldAreaKm2": 58.9824,
+        "worldSpanM": [7680, 7680],
+        "nearCellSizeM": 256,
+        "totalNearCells": 900,
+        "hlodSupercellSizeM": 512,
+        "totalHlodSupercells": 225,
+        "districts": {
+          "aoyama_core": 18,
+          "shitamachi": 110,
+          "rail_viaduct": 66,
+          "midtown_fin": 370,
+          "tokyo_bay": 336
+        },
+        "nearTrianglesTotal": 518714,
+        "hlodTrianglesTotal": 52790,
+        "worldPartitionDiskMB": 21.0,
+        "rainbowBridgeSpanM": 1990,
+        "rainbowBridgeLiveVehicles": 36,
+        "stsPortGantryCranes": 8,
+        "dockedContainerShips": 3,
+        "crossCityFlightSpanM": 9411.2,
+        "distinctNearCellsVisited": 400,
+        "hlodToNearSwaps": 89,
+        "nearToHlodSwaps": 89,
+        "evictedNearCells": 356,
+        "virtualTexPoolSlots": 48,
+        "virtualTexAllocations": 400,
+        "virtualTexEvictions": 382,
+        "peakCombinedResidentMB": 51.57,
+        "maxCombinedBudgetMB": 256,
+        "wgslValidationErrors": 0
+      },
+      "verifyShots": [
+        "out/verify/m7_50km2_tokyo_bay_panorama.png",
+        "out/verify/m7_waterfront_closeup.png"
+      ]
+    },
+    "M8": {
+      "phase": 4,
+      "title": "Rapier Physics, Ray-Traced Spatial Audio, AI World Compiler & Final Reel",
+      "status": "done",
+      "completedAt": "2026-12-12T00:28:00+08:00",
+      "engineCommit": "a528392",
+      "metrics": {
+        "nativeRapierActive": true,
+        "slidingStorefrontDoors": 4,
+        "proximityAutoOpenM": 2.2,
+        "dynamicRigidBodyProps": 8,
+        "rideCamera2DofMaxPitchDeg": 2.03,
+        "rideCamera2DofRollTilt": 0.111,
+        "spatialAudioClearLosCutoffHz": 16000,
+        "spatialAudioOccludedClosedDoorCutoffHz": 580,
+        "spatialAudioOpenDoorPortalCutoffHz": 13112,
+        "wetReverbLanternAlley": 0.58,
+        "wetReverbAoyamaStreet": 0.28,
+        "wetReverbOpenTokyoBay": 0.07,
+        "shinkansenDopplerApproachRate": 1.075,
+        "shinkansenDopplerRecedeRate": 0.935,
+        "worldCompilerClosedLoopAttempts": 2,
+        "worldCompilerAttempt1CaughtDefects": ["BOXY_SILHOUETTE", "FLOATING_PROP"],
+        "worldCompilerAttempt2Status": "PASS",
+        "worldCompilerGroundContactMaxGapM": 0,
+        "worldCompilerFootprintOverlaps": 0,
+        "worldCompilerMinRoofSteps": 2,
+        "worldCompilerMinNormalEntropyBits": 2.658,
+        "worldCompilerInteriorWindows": 604,
+        "worldCompilerQemMeshlets": 192,
+        "worldCompilerTriangles": 40146,
+        "masterReelResolution": "1920x1080",
+        "masterReelFrames": 384,
+        "masterReelFps": 24,
+        "masterReelDurationSec": 16.0,
+        "masterReelMp4Bytes": 55085785,
+        "masterReelPreviewGifBytes": 4771065
+      },
+      "verifyShots": [
+        "out/verify/m8_shop_interior_door_open.png",
+        "out/verify/m8_compiler_before.png",
+        "out/verify/m8_compiler_verified.png"
+      ],
+      "masterReel": [
+        "out/reel/walk-street-nextgen-1080p.mp4",
+        "out/reel/walk-street-nextgen-preview.gif"
+      ]
+    }
   }
 }
