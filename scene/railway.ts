@@ -22,6 +22,7 @@ import {
 } from "@threert/scene";
 import { MaterialBatcher, MeshBuilder, MultiMatBuilder, makeRng, type V3 } from "./builder.ts";
 import type { StreetMaterials } from "./materials.ts";
+import { placeMeshyBuilding, type MeshyBuildingId } from "./meshy-buildings.ts";
 
 // --- Single Source of Truth for Railway Crossing Geometry (shared with shitamachi.ts & skyline.ts) ---
 export const RAIL_CENTER: [number, number] = [182, 56];
@@ -698,80 +699,92 @@ export function buildRailwayJunction(parent: Object3D, M: StreetMaterials, sedan
   }
 
   // =========================================================================
-  // 3. DENSE 4-8 STORY JAPANESE RAILWAY-SIDE APARTMENT BLOCKS (ALL 4 QUADRANTS!)
+  // 3. DENSE 4-8 STORY MESHY PBR JAPANESE RAILWAY-SIDE APARTMENT BLOCKS (ALL 4 QUADRANTS!)
   // =========================================================================
-  const aptWallMats = [
-    M.aptCream,
-    M.aptWarmBeige,
-    M.tokyoMidWhite,
-    M.aptTerracotta,
-    M.aptCharcoal,
-    M.aptOchre,
-    M.tokyoMidGrey,
-    M.tokyoMidTaupe,
-  ];
   const lowerAngle = Math.atan2(RAIL_LOWER_DIR[1], RAIL_LOWER_DIR[0]);
 
-  // Curated dense apartment cluster right around the crossing junction:
-  // NOTE: lat > 0 is NW (between Shitamachi View 2 & viaduct -> keep s in [-48..+24] clear for unobstructed View 2 blue viaduct!);
-  //       lat < 0 is SE (bottom-center & bottom-right of View 3 AND glowing backlit apartments behind viaduct in View 2!).
   const corridorBlocks: [s: number, lat: number, w: number, d: number, floors: number, matIdx: number][] = [
     // NW side (lat > 0): keep s ∈ [-48..+24] strictly <= 3 stories (h <= 9.6 m) so View 2 sees 100% unobstructed
-    // over them onto the full horizontal blue steel viaduct (y = 12.2 m), while View 3 gets a rich foreground edge!
-    [-68, 25.5, 13.0, 10.0, 5, 4],
-    [-54, 25.5, 12.0, 10.0, 4, 0],
-    [-38, 25.5, 11.5,  9.5, 3, 4],
-    [-24, 26.0, 11.0,  9.5, 3, 0],
-    // Compact foreground parking lot pocket right at s ∈ [-12..+8], lat ∈ [18..28] (visible bottom-center of View 3!)
-    [ 16, 26.0, 11.5,  9.5, 3, 3],
-    [ 34, 26.0, 12.5, 10.0, 5, 1],
-    [ 50, 25.5, 11.5,  9.5, 5, 5],
-    [ 66, 25.5, 13.0, 10.5, 6, 0],
-    [ 84, 26.0, 12.0, 10.0, 5, 3],
-    [100, 26.0, 14.0, 11.0, 7, 4],
+    // over them onto the full horizontal blue steel viaduct (y = 12.2 m), while View 3 gets rich sculpted roofs & facades!
+    [-68, 25.5, 13.0, 10.5, 5, 4],
+    [-54, 25.5, 12.0, 10.5, 4, 0],
+    [-38, 25.5, 10.2,  9.2, 3, 4],
+    [-24, 26.0, 10.0,  9.0, 3, 0],
+    // Compact foreground parking lot pocket right at s ∈ [-12..+8], lat ∈ [18..28]
+    [ 16, 26.0, 10.2,  9.2, 3, 3],
+    [ 34, 26.5, 12.5, 10.5, 5, 1],
+    [ 50, 26.0, 12.0, 10.2, 5, 5],
+    [ 66, 26.0, 13.0, 11.0, 6, 0],
+    [ 84, 26.5, 12.5, 10.5, 5, 3],
+    [100, 26.5, 14.0, 12.0, 7, 4],
     // Tightly packed apartments filling the right-side patch beside/under the far-right viaduct pier!
-    [  0, 48.0, 12.5, 10.5, 4, 0],
-    [ 16, 52.0, 13.0, 10.5, 5, 3],
-    [ 30, 46.0, 13.0, 10.5, 5, 2],
-    [ 44, 41.5, 13.5, 11.0, 6, 6],
-    [ 64, 41.5, 12.5, 10.5, 5, 1],
-    [ 82, 42.0, 14.5, 11.5, 7, 2],
-    [102, 42.0, 13.5, 11.0, 6, 5],
-    [ 48, 56.0, 14.0, 11.0, 6, 1],
-    [ 68, 56.0, 14.0, 11.0, 6, 4],
+    [  0, 48.0, 12.5, 11.0, 4, 0],
+    [ 16, 52.0, 13.0, 11.0, 5, 3],
+    [ 30, 46.0, 13.0, 11.0, 5, 2],
+    [ 44, 42.0, 13.5, 11.5, 6, 6],
+    [ 64, 42.0, 12.5, 11.0, 5, 1],
+    [ 82, 42.5, 14.5, 12.0, 7, 2],
+    [102, 42.5, 13.5, 11.5, 6, 5],
+    [ 48, 56.5, 14.0, 11.5, 6, 1],
+    [ 68, 56.5, 14.0, 11.5, 6, 4],
 
     // SE side (lat < 0): Foreground bottom-center & bottom-right of View 3 + sunlit backdrop behind blue viaduct in View 2!
-    [-64, -26.0, 13.0, 10.5, 5, 0],
-    [-48, -26.0, 12.5, 10.0, 6, 4],
-    [-33, -26.5, 12.0, 10.0, 6, 0],
-    // Compact foreground parking lot pocket at s ∈ [-22..-4], lat ∈ [-33..-19] (5 parked Meshy jp_sedan.glb cars!)
-    [ 10, -27.0, 12.5, 10.5, 6, 2],
-    [ 26, -26.5, 13.0, 10.5, 5, 3],
-    [ 42, -26.0, 12.5, 10.0, 5, 0],
-    [ 58, -25.5, 12.0, 10.0, 4, 5],
-    [ 74, -26.0, 14.0, 11.0, 7, 1],
-    [ 92, -26.5, 13.0, 10.5, 6, 4],
-    [108, -27.0, 15.0, 11.5, 8, 2],
-    // Second & third rows behind SE (frames clean backlit apartment skyline behind the blue viaduct in View 2!)
-    [-54, -42.0, 14.5, 11.5, 7, 2],
-    [-34, -42.5, 13.5, 11.0, 6, 0],
-    [-14, -43.0, 14.0, 11.0, 6, 1],
-    [  8, -43.5, 15.0, 12.0, 7, 6],
-    [ 28, -42.5, 13.5, 11.0, 6, 0],
-    [ 48, -42.5, 14.5, 11.5, 7, 1],
-    [ 68, -43.0, 16.0, 12.0, 8, 2],
-    [ 90, -43.5, 15.0, 12.0, 7, 4],
-    [-26, -60.0, 16.0, 12.0, 8, 0],
-    [ -4, -60.0, 15.0, 12.0, 7, 1],
-    [ 18, -60.0, 16.0, 12.0, 8, 2],
-    [ 40, -60.0, 15.0, 12.0, 7, 6],
-    [ 64, -60.0, 16.0, 12.0, 8, 0],
+    [-64, -26.5, 13.0, 11.0, 5, 0],
+    [-48, -26.5, 12.5, 10.5, 6, 4],
+    [-33, -27.0, 12.5, 10.5, 6, 0],
+    [ 10, -27.5, 12.5, 11.0, 6, 2],
+    [ 26, -27.0, 13.0, 11.0, 5, 3],
+    [ 42, -26.5, 12.5, 10.5, 5, 0],
+    [ 58, -26.0, 12.0, 10.5, 4, 5],
+    [ 74, -26.5, 14.0, 11.5, 7, 1],
+    [ 92, -27.0, 13.0, 11.0, 6, 4],
+    [108, -27.5, 15.5, 13.5, 8, 2],
+    // Second & third rows behind SE
+    [-54, -43.0, 14.5, 12.0, 7, 2],
+    [-34, -43.5, 13.5, 11.5, 6, 0],
+    [-14, -44.0, 14.0, 11.5, 6, 1],
+    [  8, -44.5, 15.0, 12.5, 7, 6],
+    [ 28, -43.5, 13.5, 11.5, 6, 0],
+    [ 48, -43.5, 14.5, 12.0, 7, 1],
+    [ 68, -44.0, 16.0, 13.5, 8, 2],
+    [ 90, -44.5, 15.0, 12.5, 7, 4],
+    [-26, -61.0, 16.0, 13.5, 8, 0],
+    [ -4, -61.0, 15.0, 12.5, 7, 1],
+    [ 18, -61.0, 16.0, 13.5, 8, 2],
+    [ 40, -61.0, 15.0, 12.5, 7, 6],
+    [ 64, -61.0, 16.0, 13.5, 8, 0],
   ];
 
-  for (const [s, lat, w, d, fl, mIdx] of corridorBlocks) {
+  const pickRailArchetype = (fl: number, variant: number): MeshyBuildingId => {
+    if (fl <= 3) {
+      const low: MeshyBuildingId[] = ["jp_machiya_alley_3f", "jp_house_kawara_2f_b", "jp_house_kawara_2f_a"];
+      return low[variant % low.length];
+    }
+    if (fl === 4) {
+      return variant % 2 === 0 ? "jp_commercial_back_4f" : "jp_apt_cream_5f";
+    }
+    if (fl === 5) {
+      const mid5: MeshyBuildingId[] = ["jp_apt_cream_5f", "jp_apt_brick_6f", "jp_commercial_back_4f"];
+      return mid5[variant % mid5.length];
+    }
+    if (fl === 6) {
+      const mid6: MeshyBuildingId[] = ["jp_apt_brick_6f", "jp_apt_grey_7f", "jp_apt_cream_5f"];
+      return mid6[variant % mid6.length];
+    }
+    if (fl === 7) {
+      return variant % 2 === 0 ? "jp_apt_grey_7f" : "jp_office_midrise_8f";
+    }
+    return variant % 3 === 0 ? "jp_apt_grey_7f" : "jp_office_midrise_8f";
+  };
+
+  for (let bi = 0; bi < corridorBlocks.length; bi++) {
+    const [s, lat, w, d, fl, mIdx] = corridorBlocks[bi];
     const [bx, bz] = lowerRailPos(s, lat);
-    if (!isClearOfRailway(bx, bz, Math.max(w, d) * 0.48)) continue;
-    addJapaneseApartmentBlock(bldgBatch, M, bx, bz, w, d, fl, lowerAngle, aptWallMats[mIdx % aptWallMats.length], rng);
+    if (!isClearOfRailway(bx, bz, Math.max(w, d) * 0.50)) continue;
+    const archId = pickRailArchetype(fl, bi + mIdx);
+    const targetH = fl <= 3 ? Math.min(9.5, fl * 3.05) : fl * 2.98 + 0.8;
+    const yaw = -lowerAngle + ((bi + mIdx) % 4) * (Math.PI * 0.5);
+    placeMeshyBuilding(parent, archId, bx, bz, { w, d, h: targetH, yaw });
   }
 
   // Foreground Compact Parking Lot (`s ∈ [-13..+5], lat ∈ [18..28]`, ALL 5 parked cars clearly visible beside tracks in View 3!)

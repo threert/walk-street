@@ -13,6 +13,7 @@
 import { GLTFModel, type MeshStandardMaterial, type Object3D } from "@threert/scene";
 import { MaterialBatcher, makeRng, type V3 } from "./builder.ts";
 import type { StreetMaterials } from "./materials.ts";
+import { placeMeshyBuilding, type MeshyBuildingId } from "./meshy-buildings.ts";
 import { isClearOfRailway } from "./railway.ts";
 
 /** Precision Japanese Stainless-Steel Cylindrical Water Tank atop an X-braced steel lattice tripod (rewind_f03 centerpiece!). */
@@ -367,6 +368,49 @@ export function buildShitamachiQuarter(parent: Object3D, M: StreetMaterials) {
     whiteStripe.box(85.2, -0.015, 2.2 + i * 0.72, 88.2, 0.01, 2.58 + i * 0.72, 1);
   }
 
+  // Helper: articulates all 4 facades of the 3 foreground rooftop-garden apartment bases (floor bands, recessed windows, sills & drainpipes)
+  const articulateTerraceBase = (x0: number, x1: number, z0: number, z1: number, roofY: number, trimMat: MeshStandardMaterial) => {
+    const trim = batch.get(trimMat);
+    const frame = batch.get(M.tokyoDarkTrim);
+    const winG = batch.get(M.upperWindowGlass);
+    const pipe = batch.get(M.tokyoPipeSilver);
+    // Corner vertical drainage downspouts
+    pipe.cylinder(x0 - 0.05, 0, z0 + 0.22, 0.035, 0.035, roofY + 0.35, 6);
+    pipe.cylinder(x1 + 0.05, 0, z1 - 0.22, 0.035, 0.035, roofY + 0.35, 6);
+    for (let fy = 3.15; fy < roofY - 1.2; fy += 3.15) {
+      // 4-sided concrete floor stringcourse
+      trim.chamferBox(x0 - 0.10, fy - 0.10, z0 - 0.10, x1 + 0.10, fy + 0.06, z1 + 0.10, 0.015);
+      const wy0 = fy + 0.72, wy1 = Math.min(roofY - 0.55, fy + 2.12);
+      if (wy1 <= wy0 + 0.5) continue;
+      // -Z & +Z recessed window bays
+      const w = x1 - x0;
+      const nX = Math.max(2, Math.floor((w - 1.2) / 2.6));
+      for (let i = 0; i < nX; i++) {
+        const cxW = x0 + 0.6 + ((i + 0.5) / nX) * (w - 1.2);
+        const hw = Math.min(0.75, ((w - 1.2) / nX) * 0.34);
+        for (const [zWall, dirZ] of [[z0, -1], [z1, 1]] as const) {
+          const zG = zWall + dirZ * 0.025;
+          frame.box(cxW - hw - 0.06, wy1, Math.min(zWall, zWall + dirZ * 0.14), cxW + hw + 0.06, wy1 + 0.08, Math.max(zWall, zWall + dirZ * 0.14), 1);
+          trim.chamferBox(cxW - hw - 0.08, wy0 - 0.07, Math.min(zWall, zWall + dirZ * 0.12), cxW + hw + 0.08, wy0 + 0.01, Math.max(zWall, zWall + dirZ * 0.12), 0.01);
+          const u0 = ((i + Math.round(fy)) % 4) * 0.25 + 0.01;
+          if (dirZ > 0) winG.quad([cxW - hw, wy0, zG], [cxW + hw, wy0, zG], [cxW + hw, wy1, zG], [cxW - hw, wy1, zG], [u0, 0.04, u0 + 0.23, 0.96]);
+          else winG.quad([cxW + hw, wy0, zG], [cxW - hw, wy0, zG], [cxW - hw, wy1, zG], [cxW + hw, wy1, zG], [u0, 0.04, u0 + 0.23, 0.96]);
+        }
+      }
+      // +X rear recessed window bays
+      const d = z1 - z0;
+      const nZ = Math.max(2, Math.floor((d - 1.2) / 2.6));
+      for (let i = 0; i < nZ; i++) {
+        const czW = z0 + 0.6 + ((i + 0.5) / nZ) * (d - 1.2);
+        const hd = Math.min(0.72, ((d - 1.2) / nZ) * 0.34);
+        const xG = x1 + 0.025;
+        frame.box(x1, wy1, czW - hd - 0.06, x1 + 0.14, wy1 + 0.08, czW + hd + 0.06, 1);
+        const u0 = ((i + 2) % 4) * 0.25 + 0.01;
+        winG.quad([xG, wy0, czW + hd], [xG, wy0, czW - hd], [xG, wy1, czW - hd], [xG, wy1, czW + hd], [u0, 0.04, u0 + 0.23, 0.96]);
+      }
+    }
+  };
+
   // =========================================================================
   // 1. FOREGROUND HERO ROOFTOP TERRACE — LEFT (`(92.0, 0, 10.6)`, roofY = 12.6 m)
   //    Recessed dark waterproof roof, iron perimeter railing, red/white hanging laundry, lush potted rooftop trees!
@@ -374,12 +418,13 @@ export function buildShitamachiQuarter(parent: Object3D, M: StreetMaterials) {
   {
     const cx = 92.0, cz = 10.6, w = 8.4, d = 8.2, roofY = 12.6;
     const x0 = cx - w * 0.5, x1 = cx + w * 0.5, z0 = cz - d * 0.5, z1 = cz + d * 0.5;
-    const wall = batch.get(M.aptWarmBeige);
+    const wall = batch.get(M.heroConcreteArch);
     const deck = batch.get(M.shitamachiRoofMembrane);
     const glass = batch.get(M.tokyoGlassDark);
     const dark = batch.get(M.tokyoDarkTrim);
 
     wall.box(x0, -0.2, z0, x1, roofY, z1, 2.5);
+    articulateTerraceBase(x0, x1, z0, z1, roofY, M.concreteTrim);
     // Camera-facing (-X) recessed sliding window + dark steel rain hood + exterior pipe
     glass.box(x0 - 0.05, roofY - 2.6, cz - 1.6, x0 + 0.08, roofY - 0.9, cz + 1.6, 1);
     dark.box(x0 - 0.22, roofY - 0.9, cz - 1.8, x0 + 0.04, roofY - 0.76, cz + 1.8, 1);
@@ -414,7 +459,7 @@ export function buildShitamachiQuarter(parent: Object3D, M: StreetMaterials) {
   {
     const cx = 101.2, cz = 18.6, w = 8.6, d = 8.2, roofY = 13.6;
     const x0 = cx - w * 0.5, x1 = cx + w * 0.5, z0 = cz - d * 0.5, z1 = cz + d * 0.5;
-    const wall = batch.get(M.aptWarmBeige);
+    const wall = batch.get(M.heroTileCream);
     const deck = batch.get(M.shitamachiRoofMembrane);
     const glass = batch.get(M.tokyoGlassDark);
     const pent = batch.get(M.penthouseCorrugated);
@@ -422,6 +467,7 @@ export function buildShitamachiQuarter(parent: Object3D, M: StreetMaterials) {
     const dark = batch.get(M.tokyoDarkTrim);
 
     wall.box(x0, -0.2, z0, x1, roofY, z1, 2.5);
+    articulateTerraceBase(x0, x1, z0, z1, roofY, M.concreteTrim);
     // Deep recessed balconies facing -X (toward camera)
     for (const fy of [6.8, 10.0]) {
       wall.box(x0 - 0.95, fy - 0.12, z0 + 0.4, x0, fy + 0.04, z1 - 0.4, 2);
@@ -458,12 +504,13 @@ export function buildShitamachiQuarter(parent: Object3D, M: StreetMaterials) {
   {
     const cx = 89.6, cz = 20.6, w = 8.8, d = 8.6, roofY = 13.5;
     const x0 = cx - w * 0.5, x1 = cx + w * 0.5, z0 = cz - d * 0.5, z1 = cz + d * 0.5;
-    const wall = batch.get(M.aptCream);
+    const wall = batch.get(M.heroStuccoRough);
     const deck = batch.get(M.shitamachiRoofMembrane);
     const glass = batch.get(M.tokyoGlassDark);
     const dark = batch.get(M.tokyoDarkTrim);
 
     wall.box(x0, -0.2, z0, x1, roofY, z1, 2.6);
+    articulateTerraceBase(x0, x1, z0, z1, roofY, M.plasterTrim);
     // Deep recessed upper balcony on camera-facing (-X) facade with iron handrail pickets & sliding patio glass
     const balY = roofY - 3.2;
     glass.box(x0 - 0.05, balY + 0.15, cz - 2.3, x0 + 0.08, balY + 2.25, cz + 2.1, 1);
@@ -498,113 +545,89 @@ export function buildShitamachiQuarter(parent: Object3D, M: StreetMaterials) {
   }
 
   // =========================================================================
-  // 4. LEFT-EDGE FRAMING (low kawara house in midground so blue viaduct sweeps edge-to-edge + far-left balcony mansion!)
+  // 4. LEFT-EDGE FRAMING (Meshy PBR kawara house + 7-story slate-grey mansion!)
   // =========================================================================
   {
-    // Low 2-story kawara house at (91.5, 0.2) keeping the left end of the horizontal blue viaduct 100% unobstructed!
-    addKawaraHouse(batch, M, 91.5, 0.2, 8.2, 7.2, 7.8, 2.5, true, false, M.aptCream, M.kawaraBlueTile, rng);
-    // Tall 7-story balcony mansion tucked strictly at far upper-left edge (`(101, 0, -11.5)`, h = 24.5 m)
-    const mWall = batch.get(M.tokyoMidTaupe);
-    const glass = batch.get(M.tokyoGlassDark);
-    mWall.box(95.0, -0.2, -17.5, 107.0, 24.5, -6.5, 2.6);
-    for (let fl = 2; fl < 8; fl++) {
-      const fy = fl * 3.05;
-      mWall.box(93.9, fy - 0.12, -17.0, 95.1, fy + 0.95, -7.0, 2);
-      glass.box(94.95, fy + 0.1, -16.4, 95.06, fy + 2.1, -7.6, 1);
-    }
+    placeMeshyBuilding(parent, "jp_house_kawara_2f_a", 91.5, 0.2, { w: 8.2, d: 7.4, h: 9.4, yaw: Math.PI * 0.5 });
+    placeMeshyBuilding(parent, "jp_apt_grey_7f", 101.0, -12.0, { w: 12.0, d: 11.2, h: 23.8, yaw: Math.PI });
   }
 
   // =========================================================================
-  // 5. DENSE ORGANIC CLUSTER OF 2-3 STORY JAPANESE HOUSES WITH GLAZED BLUE-GREY KAWARA TILE ROOFS!
+  // 5. DENSE ORGANIC CLUSTER OF MESHY PBR 2-3 STORY JAPANESE KAWARA HOUSES!
   // =========================================================================
-  const houseWalls = [M.aptCream, M.aptWarmBeige, M.tokyoMidWhite, M.tokyoMidTaupe, M.stuccoWhite];
-  const houseRoofs = [M.kawaraBlueTile, M.kawaraBlueTile, M.kawaraSlateTile];
+  const houseArchetypes: MeshyBuildingId[] = [
+    "jp_house_kawara_2f_a",
+    "jp_house_kawara_2f_b",
+    "jp_house_kawara_2f_a",
+    "jp_machiya_alley_3f",
+    "jp_house_kawara_2f_b",
+  ];
 
   // Curated midground Kawara houses directly in View 2's sightline (`x in [98..158], z in [-8..+60]`)
-  // Kept cleanly below 11.2 m so the horizontal blue elevated railway viaduct (y = 12.2 m) sweeps unobstructed above them!
+  // Kept cleanly below 10.6 m so the horizontal blue elevated railway viaduct (y = 12.2 m) sweeps unobstructed above them!
   const heroHouses: [cx: number, cz: number, w: number, d: number, eaveY: number, ridgeH: number, alongX: boolean, isHip: boolean][] = [
-    [ 98.5,  5.5, 7.8, 6.8,  7.6, 2.4, true,  false],
-    [106.5,  8.8, 8.2, 7.6,  7.4, 2.5, false, true],
-    [113.5, 14.5, 8.6, 7.8,  8.0, 2.6, true,  true],
-    [111.5, 24.5, 8.4, 7.6,  7.8, 2.5, false, true],
-    [103.5, 28.8, 8.2, 7.4,  8.4, 2.5, true,  false],
-    [101.0, 36.8, 8.8, 7.8,  7.6, 2.5, true,  true],
-    [122.0, 12.2, 8.5, 7.6,  7.6, 2.6, false, true],
-    [123.5, 22.0, 9.2, 8.2,  8.0, 2.7, true,  true],
-    [121.5, 32.5, 8.6, 7.8,  7.6, 2.5, false, false],
-    [112.5, 35.8, 8.4, 7.4,  8.2, 2.5, true,  true],
-    [132.5, 18.0, 8.8, 7.8,  7.5, 2.6, true,  true],
-    [133.5, 28.5, 9.0, 8.0,  7.8, 2.6, false, true],
-    [131.5, 39.2, 8.6, 7.8,  7.4, 2.5, true,  false],
-    [142.0, 24.5, 8.4, 7.6,  7.4, 2.5, false, true],
-    [142.5, 35.5, 8.8, 7.8,  7.8, 2.6, true,  true],
-    [140.0, 46.5, 8.6, 7.6,  7.6, 2.6, false, true],
-    [122.5, 44.5, 9.0, 8.0,  8.2, 2.6, true,  true],
-    [112.0, 46.2, 8.6, 7.8,  7.8, 2.5, false, true],
-    [129.0, 50.5, 8.8, 8.0,  7.6, 2.6, true,  true],
-    [ 98.5, 45.5, 8.4, 7.6,  8.0, 2.5, false, false],
-    // Extra kawara houses filling the newly unblocked strip right up to the railway embankment!
-    [148.5, 31.0, 8.4, 7.6,  7.5, 2.5, true,  true],
-    [151.0, 42.5, 8.6, 7.6,  7.4, 2.5, false, true],
-    [137.0, 56.5, 8.8, 7.8,  7.8, 2.6, true,  true],
-    [125.0, 58.0, 8.6, 7.8,  7.6, 2.5, false, true],
-    [147.0, 54.0, 8.4, 7.4,  7.5, 2.5, true,  false],
+    [ 98.5,  5.5, 7.8, 6.8,  7.2, 2.2, true,  false],
+    [106.5,  8.8, 8.2, 7.6,  7.1, 2.3, false, true],
+    [113.5, 14.5, 8.6, 7.8,  7.5, 2.4, true,  true],
+    [111.5, 24.5, 8.4, 7.6,  7.3, 2.3, false, true],
+    [103.5, 28.8, 8.2, 7.4,  7.6, 2.3, true,  false],
+    [101.0, 36.8, 8.8, 7.8,  7.2, 2.3, true,  true],
+    [122.0, 12.2, 8.5, 7.6,  7.2, 2.4, false, true],
+    [123.5, 22.0, 9.2, 8.2,  7.5, 2.4, true,  true],
+    [121.5, 32.5, 8.6, 7.8,  7.2, 2.3, false, false],
+    [112.5, 35.8, 8.4, 7.4,  7.6, 2.3, true,  true],
+    [132.5, 18.0, 8.8, 7.8,  7.1, 2.3, true,  true],
+    [133.5, 28.5, 9.0, 8.0,  7.3, 2.4, false, true],
+    [131.5, 39.2, 8.6, 7.8,  7.1, 2.3, true,  false],
+    [142.0, 24.5, 8.4, 7.6,  7.1, 2.3, false, true],
+    [142.5, 35.5, 8.8, 7.8,  7.3, 2.4, true,  true],
+    [140.0, 46.5, 8.6, 7.6,  7.2, 2.3, false, true],
+    [122.5, 44.5, 9.0, 8.0,  7.6, 2.4, true,  true],
+    [112.0, 46.2, 8.6, 7.8,  7.3, 2.3, false, true],
+    [129.0, 50.5, 8.8, 8.0,  7.2, 2.3, true,  true],
+    [ 98.5, 45.5, 8.4, 7.6,  7.5, 2.3, false, false],
+    [148.5, 31.0, 8.4, 7.6,  7.1, 2.3, true,  true],
+    [151.0, 42.5, 8.6, 7.6,  7.1, 2.3, false, true],
+    [137.0, 56.5, 8.8, 7.8,  7.3, 2.4, true,  true],
+    [125.0, 58.0, 8.6, 7.8,  7.2, 2.3, false, true],
+    [147.0, 54.0, 8.4, 7.4,  7.1, 2.3, true,  false],
   ];
 
   for (let i = 0; i < heroHouses.length; i++) {
-    const [cx, cz, w, d, ey, rh, ax, hip] = heroHouses[i];
-    if (!isClearOfRailway(cx, cz, 6.0)) continue;
-    addKawaraHouse(
-      batch,
-      M,
-      cx,
-      cz,
-      w,
-      d,
-      ey,
-      rh,
-      ax,
-      hip,
-      houseWalls[i % houseWalls.length],
-      houseRoofs[i % houseRoofs.length],
-      rng,
-    );
+    const [cx, cz, w, d, ey, rh, ax] = heroHouses[i];
+    if (!isClearOfRailway(cx, cz, 6.2)) continue;
+    const arch = houseArchetypes[i % houseArchetypes.length];
+    const yaw = (ax ? 0 : Math.PI * 0.5) + ((i % 2) * Math.PI) + rng.range(-0.04, 0.04);
+    placeMeshyBuilding(parent, arch, cx, cz, { w, d, h: Math.min(10.3, ey + rh), yaw });
   }
 
   // Fill surrounding Shitamachi residential fabric (`x in [36..152], z in [-52..+66]`) bridging seamlessly to Aoyama-Koji!
   const heroRects: [number, number, number, number][] = [
-    [83, 108, -14, 32], // Hero rooftop terraces & left framing blocks
-    [94, 148, 2, 54],   // Curated midground kawara houses
+    [83, 108, -18, 32], // Hero rooftop terraces & left framing blocks
+    [94, 155, 2, 61],   // Curated midground kawara houses
   ];
   const overlapsHero = (x: number, z: number) =>
     heroRects.some(([x0, x1, z0, z1]) => x > x0 && x < x1 && z > z0 && z < z1);
 
-  for (let gx = 40; gx <= 148; gx += 11.5) {
-    for (let gz = -48; gz <= 62; gz += 11.0) {
+  let gridIdx = 0;
+  for (let gx = 41; gx <= 148; gx += 11.2) {
+    for (let gz = -48; gz <= 62; gz += 10.8) {
       if (overlapsHero(gx, gz)) continue;
-      if (gx < 38 && gz > -2 && gz < 16) continue; // keep East Lantern Alley exit clear!
-      const cx = gx + rng.range(-1.4, 1.4);
-      const cz = gz + rng.range(-1.3, 1.3);
-      if (!isClearOfRailway(cx, cz, 7.5)) continue;
-      const w = rng.range(7.2, 9.6);
-      const d = rng.range(6.8, 9.0);
-      const eaveY = rng.range(6.6, 9.8);
-      const ridgeH = rng.range(2.2, 3.0);
-      addKawaraHouse(
-        batch,
-        M,
-        cx,
-        cz,
-        w,
-        d,
-        eaveY,
-        ridgeH,
-        rng.next() < 0.5,
-        rng.next() < 0.65,
-        rng.pick(houseWalls),
-        rng.pick(houseRoofs),
-        rng,
-      );
+      if (gx < 46 && gz > -4 && gz < 18) continue; // keep East Lantern Alley machiya cluster clear!
+      const cx = gx + rng.range(-1.1, 1.1);
+      const cz = gz + rng.range(-1.1, 1.1);
+      if (!isClearOfRailway(cx, cz, 7.8)) continue;
+      const w = rng.range(7.8, 9.8);
+      const d = rng.range(7.4, 9.2);
+      // Interleave 2-3 story houses with occasional 4-5 story Shitamachi corner apartment near outer lanes
+      const isCornerApt = gx < 76 && (gz < -22 || gz > 26) && gridIdx % 5 === 0;
+      const arch: MeshyBuildingId = isCornerApt
+        ? (gridIdx % 2 === 0 ? "jp_commercial_back_4f" : "jp_apt_cream_5f")
+        : houseArchetypes[gridIdx % houseArchetypes.length];
+      const h = isCornerApt ? rng.range(13.2, 15.8) : rng.range(8.8, 11.2);
+      const yaw = (gridIdx % 4) * (Math.PI * 0.5) + rng.range(-0.04, 0.04);
+      placeMeshyBuilding(parent, arch, cx, cz, { w, d, h, yaw });
+      gridIdx++;
     }
   }
 

@@ -79,7 +79,7 @@ export interface NaniteModelNode {
   uri: string;
   pos: V3;
   rotY: number;
-  scale: number;
+  scale: number | V3;
   sphere: [cx: number, cy: number, cz: number, r: number];
   parentError: number;
   selfError: number;
@@ -180,8 +180,8 @@ export class NaniteClusterDAG {
   /** Target projected screen-space error threshold in pixels (1.0 px = sub-pixel pop-free cut). */
   public pxThreshold = 1.05;
   /** Per-frame triangle streaming budget during continuous live flight (prevents frame-time spikes). */
-  public maxStreamTrisPerFrame = 85_000;
-  public maxStreamPagesPerFrame = 24;
+  public maxStreamTrisPerFrame = 140_000;
+  public maxStreamPagesPerFrame = 32;
 
   private streamedPagesCount = 0;
   private residentTrisCount = 0;
@@ -257,8 +257,9 @@ export class NaniteClusterDAG {
         const mAnchor = new GLTFModel(node.uri);
         mAnchor.name = `_glb_tex_anchor_${anchoredUris.size}`;
         mAnchor.position.set(0, -500, 0);
-        mAnchor.scale.set(0.001, 0.001, 0.001);
-        mAnchor.visible = false;
+        mAnchor.scale.set(0.0001, 0.0001, 0.0001);
+        // Keep visible=true underground so ThreeRT pre-builds the shared GPU BLAS (`mesh_key`) and texture pages once at boot!
+        mAnchor.visible = true;
         this.staticRoot.add(mAnchor);
       }
     }
@@ -355,7 +356,11 @@ export class NaniteClusterDAG {
       m.name = node.name;
       m.position.set(node.pos[0], node.pos[1], node.pos[2]);
       m.rotation.y = node.rotY;
-      if (node.scale !== 1) m.scale.set(node.scale, node.scale, node.scale);
+      if (Array.isArray(node.scale)) {
+        m.scale.set(node.scale[0], node.scale[1], node.scale[2]);
+      } else if (node.scale !== 1) {
+        m.scale.set(node.scale, node.scale, node.scale);
+      }
       m.visible = false;
       this.staticRoot.add(m);
       st.obj = m;

@@ -15,6 +15,7 @@ import {
 import { ATLAS_RECTS, ATLAS_SIZE } from "./atlas-rects.ts";
 import { MaterialBatcher, MeshBuilder, atlasUV, makeRng } from "./builder.ts";
 import type { StreetMaterials } from "./materials.ts";
+import { placeMeshyBuilding, type MeshyBuildingId } from "./meshy-buildings.ts";
 
 const uv = (key: string) => atlasUV(ATLAS_RECTS[key], ATLAS_SIZE);
 
@@ -321,54 +322,125 @@ export function buildHeroBuilding(
   const plinthB = batch.get(M.concreteTrim);
   const seamB = batch.get(M.mortarSeam);
 
-  // 1. Upper-floor main building mass — foreground hero buildings use rough textured masonry + REAL 3D recessed window bays!
-  const heroUpperMap: Partial<Record<BuildingSpec["facade"], MeshStandardMaterial>> = {
+  // 1. Upper-floor main building mass — ALL hero buildings use textured masonry + REAL 3D recessed window bays on front, rear & exposed corners!
+  const heroUpperMap: Record<BuildingSpec["facade"], MeshStandardMaterial> = {
     brickWarm: M.heroBrickWarm,
     brickDark: M.heroStuccoRough,
     brickWhite: M.heroStuccoRough,
     stuccoWhite: M.heroStuccoRough,
     tileCream: M.heroTileCream,
     concreteArch: M.heroConcreteArch,
+    claddingDark: M.claddingDark,
+    plasterBeige: M.heroTileCream,
+    tileSlate: M.tileSlate,
   };
   const upperWallMat = heroUpperMap[spec.facade] ?? facadeMat;
   const upperWallB = batch.get(upperWallMat);
   upperWallB.box(xMin, groundY + gfH, zMin, xMax, totalH, zMax, 1);
 
-  // REAL 3D RECESSED UPPER WINDOWS (protruding sills, deep frame reveals, sash mullions, sky-reflecting glass + curtains!)
-  if (heroUpperMap[spec.facade]) {
+  // REAL 3D RECESSED UPPER WINDOWS ON FRONT (`xFront`), REAR (`xBack`), AND EXPOSED CORNER FLANKS (`zMin` / `zMax`)!
+  {
     const winGlassB = batch.get(M.upperWindowGlass);
     const frameW = spec.trim === "cedar" || spec.trim === "darkWood" ? batch.get(M.darkWood) : bronzeB;
     const bayTarget = 2.35;
     const nWin = Math.max(2, Math.floor((width - 1.1) / bayTarget));
     const span = width - 1.1;
+
+    const emitXFaceWindow = (xWall: number, faceDir: 1 | -1, wy0: number, wy1: number, wcz: number, whw: number, fl: number, b: number) => {
+      const wz0 = wcz - whw, wz1 = wcz + whw;
+      const xOuter = xWall + faceDir * 0.085;
+      const xGlass = xWall + faceDir * 0.025;
+      frameW.box(Math.min(xWall, xOuter), wy0, wz0 - 0.06, Math.max(xWall, xOuter), wy1 + 0.06, wz0 + 0.02, 1);
+      frameW.box(Math.min(xWall, xOuter), wy0, wz1 - 0.02, Math.max(xWall, xOuter), wy1 + 0.06, wz1 + 0.06, 1);
+      frameW.box(Math.min(xWall, xOuter), wy1, wz0 - 0.06, Math.max(xWall, xOuter), wy1 + 0.08, wz1 + 0.06, 1);
+      plinthB.chamferBox(Math.min(xWall, xWall + faceDir * 0.14), wy0 - 0.08, wz0 - 0.10, Math.max(xWall, xWall + faceDir * 0.14), wy0 + 0.01, wz1 + 0.10, 0.012);
+      frameW.box(Math.min(xGlass, xGlass + faceDir * 0.045), wy0, wcz - 0.024, Math.max(xGlass, xGlass + faceDir * 0.045), wy1, wcz + 0.024, 1);
+      const ty = wy0 + (wy1 - wy0) * 0.7;
+      frameW.box(Math.min(xGlass, xGlass + faceDir * 0.04), ty - 0.02, wz0, Math.max(xGlass, xGlass + faceDir * 0.04), ty + 0.02, wz1, 1);
+      const variant = (fl * 3 + b + Math.floor(r.next() * 4)) % 4;
+      const u0 = variant * 0.25 + 0.005, u1 = (variant + 1) * 0.25 - 0.005;
+      if (faceDir > 0) {
+        winGlassB.quad([xGlass, wy0, wz1], [xGlass, wy0, wz0], [xGlass, wy1, wz0], [xGlass, wy1, wz1], [u0, 0.02, u1, 0.98]);
+      } else {
+        winGlassB.quad([xGlass, wy0, wz0], [xGlass, wy0, wz1], [xGlass, wy1, wz1], [xGlass, wy1, wz0], [u0, 0.02, u1, 0.98]);
+      }
+    };
+
     for (let fl = 1; fl < spec.floors; fl++) {
-      // Skip 2F where full cedar kōshi lattice covers the front
-      if (spec.koshi && fl === 1) continue;
       const wy0 = groundY + gfH + (fl - 1) * spec.floorH + 0.78;
       const wy1 = wy0 + 1.62;
+      // Front street-facing windows (skip 2F where cedar kōshi covers front)
+      if (!(spec.koshi && fl === 1)) {
+        for (let b = 0; b < nWin; b++) {
+          const wcz = zMin + 0.55 + ((b + 0.5) / nWin) * span;
+          const whw = Math.min(0.76, (span / nWin) * 0.36);
+          emitXFaceWindow(xFront, dir, wy0, wy1, wcz, whw, fl, b);
+        }
+      }
+      // Rear back-alley facade (`xBack`, facing `-dir`): recessed service windows + rear balconies/stairs!
+      const backDir = (dir === 1 ? -1 : 1) as 1 | -1;
       for (let b = 0; b < nWin; b++) {
+        if (b === nWin - 1) continue; // reserve last bay for exterior steel fire-escape stair & exhaust duct
         const wcz = zMin + 0.55 + ((b + 0.5) / nWin) * span;
-        const whw = Math.min(0.76, (span / nWin) * 0.36);
-        const wz0 = wcz - whw, wz1 = wcz + whw;
-        const xOuter = xFront + dir * 0.085;
-        const xGlass = xFront + dir * 0.025;
-        // Outer extruded window surround jambs & header (casts crisp 3D recess shadows!)
-        frameW.box(Math.min(xFront, xOuter), wy0, wz0 - 0.06, Math.max(xFront, xOuter), wy1 + 0.06, wz0 + 0.02, 1);
-        frameW.box(Math.min(xFront, xOuter), wy0, wz1 - 0.02, Math.max(xFront, xOuter), wy1 + 0.06, wz1 + 0.06, 1);
-        frameW.box(Math.min(xFront, xOuter), wy1, wz0 - 0.06, Math.max(xFront, xOuter), wy1 + 0.08, wz1 + 0.06, 1);
-        // Chamfered overhanging stone/wood window sill
-        plinthB.chamferBox(Math.min(xFront, xFront + dir * 0.14), wy0 - 0.08, wz0 - 0.10, Math.max(xFront, xFront + dir * 0.14), wy0 + 0.01, wz1 + 0.10, 0.012);
-        // Center vertical sash mullion + upper transom bar
-        frameW.box(Math.min(xGlass, xGlass + dir * 0.045), wy0, wcz - 0.024, Math.max(xGlass, xGlass + dir * 0.045), wy1, wcz + 0.024, 1);
-        const ty = wy0 + (wy1 - wy0) * 0.7;
-        frameW.box(Math.min(xGlass, xGlass + dir * 0.04), ty - 0.02, wz0, Math.max(xGlass, xGlass + dir * 0.04), ty + 0.02, wz1, 1);
-        // Sky-reflecting glass pane showing 1 of 4 sunlit curtain/blind/plant interiors!
-        const variant = (fl * 3 + b + Math.floor(r.next() * 4)) % 4;
-        const u0 = variant * 0.25 + 0.005, u1 = (variant + 1) * 0.25 - 0.005;
-        if (isWest) {
-          winGlassB.quad([xGlass, wy0, wz1], [xGlass, wy0, wz0], [xGlass, wy1, wz0], [xGlass, wy1, wz1], [u0, 0.02, u1, 0.98]);
-        } else {
-          winGlassB.quad([xGlass, wy0, wz0], [xGlass, wy0, wz1], [xGlass, wy1, wz1], [xGlass, wy1, wz0], [u0, 0.02, u1, 0.98]);
+        const whw = Math.min(0.66, (span / nWin) * 0.32);
+        emitXFaceWindow(xBack, backDir, wy0 + 0.08, wy1 - 0.08, wcz, whw, fl + 1, b);
+      }
+
+      // Exposed corner & upper-story Z-flanks (any floor >= 3 rising above adjacent roofs, plus block ends & Lantern Alley)
+      const exposeSouth = fl >= 3 || zMin <= -39.5 || Math.abs(zMin - 9.7) < 0.25;
+      const exposeNorth = fl >= 3 || zMax >= 39.5 || Math.abs(zMax - 3.7) < 0.25;
+      const nSide = Math.max(2, Math.floor((spec.depth - 1.4) / 2.8));
+      const sideSpan = spec.depth - 1.4;
+      for (const [expose, zWall, zDir] of [
+        [exposeSouth, zMin, -1],
+        [exposeNorth, zMax, 1],
+      ] as const) {
+        if (!expose) continue;
+        for (let sb = 0; sb < nSide; sb++) {
+          const wcx = xMin + 0.7 + ((sb + 0.5) / nSide) * sideSpan;
+          const whw = Math.min(0.62, (sideSpan / nSide) * 0.32);
+          const wx0 = wcx - whw, wx1 = wcx + whw;
+          const zOuter = zWall + zDir * 0.08;
+          const zGlass = zWall + zDir * 0.025;
+          frameW.box(wx0 - 0.05, wy0, Math.min(zWall, zOuter), wx0 + 0.02, wy1 + 0.06, Math.max(zWall, zOuter), 1);
+          frameW.box(wx1 - 0.02, wy0, Math.min(zWall, zOuter), wx1 + 0.05, wy1 + 0.06, Math.max(zWall, zOuter), 1);
+          frameW.box(wx0 - 0.05, wy1, Math.min(zWall, zOuter), wx1 + 0.05, wy1 + 0.08, Math.max(zWall, zOuter), 1);
+          plinthB.chamferBox(wx0 - 0.08, wy0 - 0.07, Math.min(zWall, zWall + zDir * 0.13), wx1 + 0.08, wy0 + 0.01, Math.max(zWall, zWall + zDir * 0.13), 0.012);
+          const variant = (fl * 2 + sb) % 4;
+          const u0 = variant * 0.25 + 0.005, u1 = (variant + 1) * 0.25 - 0.005;
+          if (zDir > 0) {
+            winGlassB.quad([wx0, wy0, zGlass], [wx1, wy0, zGlass], [wx1, wy1, zGlass], [wx0, wy1, zGlass], [u0, 0.02, u1, 0.98]);
+          } else {
+            winGlassB.quad([wx1, wy0, zGlass], [wx0, wy0, zGlass], [wx0, wy1, zGlass], [wx1, wy1, zGlass], [u0, 0.02, u1, 0.98]);
+          }
+        }
+      }
+    }
+
+    // Authentic Tokyo back-alley service architecture on `xBack`: galvanized kitchen exhaust riser + steel fire-escape stair landings!
+    const backDir = (dir === 1 ? -1 : 1) as 1 | -1;
+    const steelRiser = batch.get(M.brushedSteel);
+    const ductZ = zMax - 1.15;
+    const ductX = xBack + backDir * 0.24;
+    steelRiser.box(ductX - 0.18, groundY + 1.8, ductZ - 0.18, ductX + 0.18, totalH + 1.15, ductZ + 0.18, 1);
+    steelRiser.cylinder(ductX, totalH + 1.15, ductZ, 0.24, 0.18, 0.32, 8);
+    for (let fl = 1; fl < spec.floors; fl++) {
+      const ly = groundY + gfH + (fl - 1) * spec.floorH;
+      const lxOut = xBack + backDir * 1.05;
+      const lz0 = zMin + 0.8, lz1 = Math.min(zMax - 1.8, zMin + 4.2);
+      if (lz1 > lz0 + 1.2) {
+        weatheredIronB.box(Math.min(xBack, lxOut), ly - 0.08, lz0, Math.max(xBack, lxOut), ly + 0.04, lz1, 1);
+        ironB.tube([[lxOut, ly + 0.95, lz0], [lxOut, ly + 0.95, lz1]], 0.022, 5);
+        ironB.tube([[xBack, ly + 0.95, lz0], [lxOut, ly + 0.95, lz0]], 0.022, 5);
+        ironB.tube([[xBack, ly + 0.95, lz1], [lxOut, ly + 0.95, lz1]], 0.022, 5);
+        for (let pz = lz0; pz <= lz1; pz += 0.34) {
+          ironB.cylinder(lxOut, ly + 0.04, pz, 0.011, 0.011, 0.91, 4);
+        }
+        if (fl > 1) {
+          // Diagonal steel stair stringers descending to floor below
+          const prevY = ly - spec.floorH;
+          weatheredIronB.tube([[lxOut - backDir * 0.18, ly, lz0 + 0.2], [lxOut - backDir * 0.18, prevY, lz1 - 0.2]], 0.035, 5);
+          weatheredIronB.tube([[lxOut - backDir * 0.72, ly, lz0 + 0.2], [lxOut - backDir * 0.72, prevY, lz1 - 0.2]], 0.035, 5);
         }
       }
     }
@@ -831,16 +903,16 @@ export function buildHeroBuilding(
     }
   }
 
-  // 8. Upper-Floor Stringcourses, Balconies & Clamped Rain Downspout with Cast-Iron Drain Boot!
+  // 8. Upper-Floor Stringcourses (wrapping all 4 sides!), Balconies & Clamped Rain Downspout with Cast-Iron Drain Boot!
   for (let fl = 1; fl < spec.floors; fl++) {
     const fy = groundY + gfH + (fl - 1) * spec.floorH;
     trimB.chamferBox(
-      Math.min(xFront, xFront + dir * 0.16),
+      xMin - 0.14,
       fy - 0.09,
-      zMin - 0.02,
-      Math.max(xFront, xFront + dir * 0.16),
+      zMin - 0.08,
+      xMax + 0.14,
       fy + 0.1,
-      zMax + 0.02,
+      zMax + 0.08,
       0.018,
     );
     if (spec.balconies && fl >= 2) {
@@ -944,11 +1016,10 @@ export function buildHeroBuilding(
   }
 }
 
-/** Builds flanking timber machiya walls, stone plinths, bolted wall sconces & conduits along the East Lantern Side Alley. */
-export function buildAlleyWalls(batch: MaterialBatcher, lights: Object3D, M: StreetMaterials) {
+/** Builds flanking timber machiya walls, stone plinths, bolted wall sconces & Meshy PBR 3D machiya townhouses along the East Lantern Alley. */
+export function buildAlleyWalls(batch: MaterialBatcher, parent: Object3D, lights: Object3D, M: StreetMaterials) {
   const cedar = batch.get(M.cedarWood);
   const darkW = batch.get(M.darkWood);
-  const stucco = batch.get(M.stuccoWhite);
   const roof = batch.get(M.roofTile);
   const intLit = batch.get(M.atlasInteriorLit);
   const signLit = batch.get(M.atlasSignLit);
@@ -998,15 +1069,14 @@ export function buildAlleyWalls(batch: MaterialBatcher, lights: Object3D, M: Str
     }
   }
 
-  // Deep alley walls (x = 13.5..26.5) with chamfered stone water-tables + eaves + glowing shoji windows
+  // Deep alley ground-floor shoji & timber shopfronts (x = 13.5..26.5, y = 0.15..3.65 m) — ZERO raw white stucco cubes above!
   for (const side of [-1, 1] as const) {
     const zFace = side === -1 ? 3.8 : 9.6;
-    const zBack = zFace + side * 6.0;
+    const zBack = zFace + side * 0.85;
     const z0 = Math.min(zFace, zBack);
     const z1 = Math.max(zFace, zBack);
-    darkW.box(13.5, 0.15, z0, 26.5, 3.6, z1, 1);
+    darkW.box(13.5, 0.15, z0, 26.5, 3.62, z1, 1);
     plinth.chamferBox(13.5, 0.15, zFace - 0.07, 26.5, 0.42, zFace + 0.07, 0.018);
-    stucco.box(13.5, 3.6, z0, 26.5, 8.8, z1, 1);
     const ezOut = zFace - side * 0.65;
     if (side === -1) {
       roof.quad([13.5, 3.35, ezOut], [26.5, 3.35, ezOut], [26.5, 3.7, zFace], [13.5, 3.7, zFace], [0, 0, 8, 1]);
@@ -1021,7 +1091,6 @@ export function buildAlleyWalls(batch: MaterialBatcher, lights: Object3D, M: Str
       } else {
         intLit.quad([wx + 0.9, 1.0, fz], [wx - 0.9, 1.0, fz], [wx - 0.9, 2.55, fz], [wx + 0.9, 2.55, fz], rUV);
       }
-      // Protruding window sill & header framing the shoji lattice
       darkW.box(wx - 0.96, 0.94, fz - 0.06, wx + 0.96, 1.01, fz + 0.06, 1);
       darkW.box(wx - 0.96, 2.55, fz - 0.06, wx + 0.96, 2.62, fz + 0.06, 1);
       for (let lx = wx - 0.85; lx <= wx + 0.85; lx += 0.22) {
@@ -1029,10 +1098,18 @@ export function buildAlleyWalls(batch: MaterialBatcher, lights: Object3D, M: Str
       }
     }
   }
-  darkW.box(26.5, 0.15, 2.0, 33.5, 4.0, 11.5, 1);
-  stucco.box(26.5, 4.0, 2.0, 33.5, 11.5, 11.5, 1);
+  // Ground-floor alley-end izakaya timber facade + glowing fascia sign (`x = 26.5`, `y = 0.15..3.9 m`)
+  darkW.box(26.5, 0.15, 3.4, 27.3, 3.92, 10.0, 1);
   const sUV = uv("f_izakaya");
   signLit.quad([26.44, 3.1, 5.1], [26.44, 3.1, 8.3], [26.44, 3.75, 8.3], [26.44, 3.75, 5.1], sUV);
+
+  // Authentic Meshy PBR 3-story Yokocho Machiya Townhouses & Kawara Houses flanking and terminating Lantern Alley
+  // (replaces the 3 giant flat-topped white stucco boxes that previously appeared from aerial views!)
+  placeMeshyBuilding(parent, "jp_machiya_alley_3f", 19.6, 0.1,  { w: 7.4, d: 6.8, h: 11.2, yaw: 0 });
+  placeMeshyBuilding(parent, "jp_house_kawara_2f_a", 25.8, -0.3, { w: 7.8, d: 7.2, h: 10.2, yaw: Math.PI * 0.5 });
+  placeMeshyBuilding(parent, "jp_machiya_alley_3f", 19.8, 13.3, { w: 7.4, d: 6.8, h: 11.4, yaw: Math.PI });
+  placeMeshyBuilding(parent, "jp_house_kawara_2f_b", 26.0, 13.6, { w: 8.2, d: 7.4, h: 10.4, yaw: -Math.PI * 0.5 });
+  placeMeshyBuilding(parent, "jp_machiya_alley_3f", 30.8, 6.7,  { w: 7.6, d: 7.4, h: 12.2, yaw: -Math.PI * 0.5 });
 
   const alleyEndPL = new PointLight(0xffb566, 360, 14);
   alleyEndPL.radius = 0.3;
@@ -1041,33 +1118,62 @@ export function buildAlleyWalls(batch: MaterialBatcher, lights: Object3D, M: Str
   lights.add(alleyEndPL);
 }
 
-/** Street-end T-junction vista buildings & modern Tokyo glass-and-concrete backdrop skyline (bright sky-reflecting!). */
-export function buildUrbanBackdrop(batch: MaterialBatcher, M: StreetMaterials) {
-  const mats = [M.tileSlate, M.concreteArch, M.tileCream, M.brickDark, M.claddingDark, M.plasterBeige];
+/** Street-end T-junction vista building & Meshy PBR mid-rise Tokyo commercial/residential blocks surrounding Aoyama-Koji. */
+export function buildUrbanBackdrop(batch: MaterialBatcher, parent: Object3D, M: StreetMaterials) {
   const trim = batch.get(M.concreteTrim);
   const winGlass = batch.get(M.upperWindowGlass);
   const iron = batch.get(M.darkIron);
 
-  // North T-junction hero mid-rise office tower (z = +50..+64): crisp light concrete mullions + real sky-blue reflective glass!
-  batch.get(M.heroConcreteArch).box(-14, 4.5, 50.2, 14, 24, 64, 1);
-  // Real extruded concrete horizontal spandrel bands & vertical mullions + reflective blue-sky curtain glass bays
+  // North T-junction hero mid-rise office tower (z = +50..+64): articulated 4-sided concrete mullions + sky-reflecting glass!
+  const heroConc = batch.get(M.heroConcreteArch);
+  const shutterB = batch.get(M.shutterMetal);
+  const weatheredB = batch.get(M.castIronWeathered);
+  heroConc.box(-14, 4.5, 50.2, 14, 24, 64, 1);
+  // Solid ground-level side return walls at x = ±14 (closes the arcade flanks cleanly down to y = 0!)
+  trim.box(-14.2, 0, 50.0, -13.3, 4.55, 64.1, 1);
+  trim.box(13.3, 0, 50.0, 14.2, 4.55, 64.1, 1);
   for (let fl = 0; fl < 5; fl++) {
     const fy0 = 5.2 + fl * 3.45;
     const fy1 = fy0 + 2.35;
-    trim.chamferBox(-14.2, fy0 - 0.9, 49.75, 14.2, fy0, 50.3, 0.03);
+    trim.chamferBox(-14.25, fy0 - 0.9, 49.75, 14.25, fy0, 64.25, 0.03);
     for (let bx = -12; bx <= 12; bx += 3.0) {
       trim.box(bx - 0.28, fy0, 49.82, bx + 0.28, fy1 + 0.25, 50.3, 1);
+      trim.box(bx - 0.28, fy0, 63.7, bx + 0.28, fy1 + 0.25, 64.18, 1);
       if (bx < 12) {
         const variant = (fl * 2 + Math.abs(Math.round(bx))) % 4;
         const u0 = variant * 0.25 + 0.01, u1 = (variant + 1) * 0.25 - 0.01;
         winGlass.quad([bx + 2.72, fy0, 50.06], [bx + 0.28, fy0, 50.06], [bx + 0.28, fy1, 50.06], [bx + 2.72, fy1, 50.06], [u0, 0.04, u1, 0.96]);
+        winGlass.quad([bx + 0.28, fy0, 63.94], [bx + 2.72, fy0, 63.94], [bx + 2.72, fy1, 63.94], [bx + 0.28, fy1, 63.94], [u0, 0.04, u1, 0.96]);
+      }
+    }
+    // Articulated ±X side-flank mullions & recessed windows (z = 50.6..63.4) so aerial rooftop glide sees rich architecture!
+    for (let bz = 51.0; bz <= 63.0; bz += 3.0) {
+      trim.box(-14.22, fy0, bz - 0.26, -13.85, fy1 + 0.25, bz + 0.26, 1);
+      trim.box(13.85, fy0, bz - 0.26, 14.22, fy1 + 0.25, bz + 0.26, 1);
+      if (bz < 62.5) {
+        const variant = (fl + Math.round(bz)) % 4;
+        const u0 = variant * 0.25 + 0.01, u1 = (variant + 1) * 0.25 - 0.01;
+        winGlass.quad([-14.04, fy0, bz + 0.26], [-14.04, fy0, bz + 2.74], [-14.04, fy1, bz + 2.74], [-14.04, fy1, bz + 0.26], [u0, 0.04, u1, 0.96]);
+        winGlass.quad([14.04, fy0, bz + 2.74], [14.04, fy0, bz + 0.26], [14.04, fy1, bz + 0.26], [14.04, fy1, bz + 2.74], [u0, 0.04, u1, 0.96]);
       }
     }
   }
-  // Rooftop mechanical penthouse & slender steel telecom mast
-  trim.chamferBox(-14.3, 23.6, 49.6, 14.3, 24.4, 64.3, 0.04);
-  batch.get(M.heroConcreteArch).box(-7, 24.4, 53, 5, 28.5, 61, 1);
-  iron.cylinder(-3.5, 28.5, 55, 0.06, 0.02, 5.5, 6);
+  // 4-sided parapet wall + metal coping + recessed dark waterproof roof + articulated HVAC chiller & penthouse complex
+  batch.get(M.shitamachiRoofMembrane).box(-13.7, 23.95, 50.5, 13.7, 24.08, 63.5, 2);
+  trim.chamferBox(-14.3, 23.6, 49.65, 14.3, 24.75, 50.45, 0.04);
+  trim.chamferBox(-14.3, 23.6, 63.55, 14.3, 24.75, 64.35, 0.04);
+  trim.chamferBox(-14.3, 23.6, 50.4, -13.55, 24.75, 63.6, 0.04);
+  trim.chamferBox(13.55, 23.6, 50.4, 14.3, 24.75, 63.6, 0.04);
+  heroConc.box(-6.8, 24.08, 53.4, 3.2, 27.6, 60.4, 1);
+  weatheredB.box(-6.95, 27.6, 53.25, 3.35, 27.76, 60.55, 1);
+  iron.box(-6.86, 25.0, 54.4, 3.26, 26.8, 59.4, 1);
+  // Paired rooftop cooling towers + ductwork beside penthouse
+  for (const cxT of [6.4, 9.8]) {
+    shutterB.box(cxT - 1.3, 24.08, 54.6, cxT + 1.3, 26.05, 58.8, 1);
+    iron.cylinder(cxT, 26.05, 56.7, 0.92, 0.86, 0.35, 12);
+  }
+  shutterB.box(3.2, 24.85, 56.1, 5.2, 25.45, 57.3, 1);
+  iron.cylinder(-3.5, 27.76, 55.2, 0.06, 0.02, 5.5, 6);
   // Ground-floor open arcade piers + softly lit shadowed lobby
   trim.box(-14.2, 0, 49.7, -7.2, 4.5, 50.4, 1);
   trim.box(-2.4, 0, 49.7, -1.5, 4.5, 50.4, 1);
@@ -1078,34 +1184,33 @@ export function buildUrbanBackdrop(batch: MaterialBatcher, M: StreetMaterials) {
   batch.get(M.interiorWood).box(-7.5, 0, 50.2, 7.5, 0.2, 52.0, 1);
   iron.box(-14.2, 4.5, 49.4, 14.2, 4.65, 50.0, 1);
 
-  // Immediate flanking commercial blocks behind the hero street (leaving East side x > 22 cleanly open for Zone 2 Shitamachi!)
-  const r = makeRng(90210);
-  const addBackdropBlock = (cx: number, cz: number, w: number, d: number, h: number, wallM: MeshStandardMaterial) => {
-    const wb = batch.get(wallM);
-    const roof = batch.get(M.shitamachiRoofMembrane);
-    const gl = batch.get(M.tokyoGlassDark);
-    const hw = w * 0.5, hd = d * 0.5;
-    wb.box(cx - hw, 0, cz - hd, cx + hw, h, cz + hd, 2.8);
-    roof.box(cx - hw + 0.4, h - 0.05, cz - hd + 0.4, cx + hw - 0.4, h + 0.05, cz + hd - 0.4, 2);
-    wb.box(cx - hw, h, cz - hd, cx + hw, h + 1.0, cz - hd + 0.4, 2);
-    wb.box(cx - hw, h, cz + hd - 0.4, cx + hw, h + 1.0, cz + hd, 2);
-    for (let fy = 3.5; fy < h - 2.0; fy += 3.2) {
-      gl.box(cx - hw + 1.0, fy, cz - hd - 0.06, cx + hw - 1.0, fy + 1.7, cz - hd + 0.04, 1);
-      gl.box(cx - hw + 1.0, fy, cz + hd - 0.04, cx + hw - 1.0, fy + 1.7, cz + hd + 0.06, 1);
-    }
-  };
-  addBackdropBlock(-24.5, 57, 18.5, 17, 29, M.tokyoMidGrey);
-  addBackdropBlock(24.5, 57, 15.0, 15, 22, M.tokyoMidBrown);
-  batch.get(M.skyGlassBlue).box(-24, 0, 70, -6, 44, 86, 1);
-  addBackdropBlock(14, 80, 19, 15, 36, M.tokyoMidWhite);
-  addBackdropBlock(0, -57, 27, 13.5, 19, M.tokyoMidBrown);
-  addBackdropBlock(-24.5, -57, 18.5, 17, 26, M.tokyoMidCream);
-  addBackdropBlock(24.5, -57, 15.0, 15, 24, M.tokyoMidGrey);
-  // West flank blocks behind Aoyama-Koji West storefronts (`x < -20`)
-  for (let z = -38; z <= 38; z += 15) {
-    const w = 13 + r.range(0, 4);
-    const cx = -(20 + w * 0.5);
-    const h = r.range(18, 34);
-    addBackdropBlock(cx, z, w, 13.2, h, mats[Math.floor(r.next() * mats.length)]);
+  // Flanking & backdrop commercial/residential blocks around Aoyama-Koji — 100% Meshy PBR 3D buildings (ZERO strip-window boxes!)
+  placeMeshyBuilding(parent, "jp_office_midrise_8f", -24.5, 57.5, { w: 17.5, d: 15.5, h: 28.5, yaw: 0 });
+  placeMeshyBuilding(parent, "jp_apt_grey_7f",        24.5, 57.5, { w: 14.5, d: 14.0, h: 22.5, yaw: Math.PI * 0.5 });
+  placeMeshyBuilding(parent, "jp_office_midrise_8f", -15.0, 78.0, { w: 18.0, d: 16.0, h: 33.5, yaw: Math.PI });
+  placeMeshyBuilding(parent, "jp_apt_grey_7f",        14.0, 79.0, { w: 16.5, d: 14.5, h: 30.0, yaw: -Math.PI * 0.5 });
+
+  // South plaza perimeter (`z = -58`, kept <= 18.5 m at x = 0 so the 300m->1.66m fly-in canyon entry has wide clearance!)
+  placeMeshyBuilding(parent, "jp_apt_brick_6f",       -7.2, -58.5, { w: 12.8, d: 10.5, h: 18.2, yaw: 0 });
+  placeMeshyBuilding(parent, "jp_apt_cream_5f",        7.2, -58.5, { w: 12.5, d: 11.5, h: 17.2, yaw: Math.PI * 0.5 });
+  placeMeshyBuilding(parent, "jp_office_midrise_8f", -24.5, -58.0, { w: 17.0, d: 15.0, h: 25.5, yaw: Math.PI * 0.5 });
+  placeMeshyBuilding(parent, "jp_apt_grey_7f",        24.5, -57.5, { w: 14.0, d: 13.5, h: 22.8, yaw: Math.PI });
+
+  // West flank mid-rise blocks behind Aoyama-Koji West storefronts (`x ~ -27.5`, seen prominently during rooftop glide!)
+  const westArchetypes: [id: MeshyBuildingId, h: number, yaw: number][] = [
+    ["jp_apt_brick_6f",      19.8, Math.PI * 0.5],
+    ["jp_apt_cream_5f",      16.8, 0],
+    ["jp_office_midrise_8f", 26.2, -Math.PI * 0.5],
+    ["jp_apt_grey_7f",       23.0, Math.PI],
+    ["jp_commercial_back_4f", 15.4, Math.PI * 0.5],
+    ["jp_apt_brick_6f",      20.6, -Math.PI * 0.5],
+  ];
+  for (let i = 0; i < 6; i++) {
+    const z = -37.5 + i * 15.0;
+    const [arch, h, yaw] = westArchetypes[i];
+    placeMeshyBuilding(parent, arch, -27.5, z, { w: 14.5, d: 13.0, h, yaw });
+    // Second row further West (`x ~ -44`) so aerial turns never reveal empty ground behind West storefronts
+    const [arch2, h2, yaw2] = westArchetypes[(i + 3) % westArchetypes.length];
+    placeMeshyBuilding(parent, arch2, -44.0, z + 3.0, { w: 14.0, d: 12.8, h: h2 * 0.92, yaw: yaw2 + Math.PI * 0.5 });
   }
 }

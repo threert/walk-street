@@ -1,0 +1,66 @@
+[
+  {
+    "id": "jp_apt_cream_5f",
+    "file": "meshy/jp_apt_cream_5f.glb",
+    "sizeX": 12.12,
+    "sizeY": 16.2,
+    "sizeZ": 12.05,
+    "tris": 16852
+  },
+  {
+    "id": "jp_apt_brick_6f",
+    "file": "meshy/jp_apt_brick_6f.glb",
+    "sizeX": 12.1,
+    "sizeY": 19.5,
+    "sizeZ": 9.51,
+    "tris": 18000
+  },
+  {
+    "id": "jp_apt_grey_7f",
+    "file": "meshy/jp_apt_grey_7f.glb",
+    "sizeX": 11.77,
+    "sizeY": 22.8,
+    "sizeZ": 11.81,
+    "tris": 18000
+  },
+  {
+    "id": "jp_office_midrise_8f",
+    "file": "meshy/jp_office_midrise_8f.glb",
+    "sizeX": 16.49,
+    "sizeY": 26.5,
+    "sizeZ": 15.18,
+    "tris": 18000
+  },
+  {
+    "id": "jp_machiya_alley_3f",
+    "file": "meshy/jp_machiya_alley_3f.glb",
+    "sizeX": 6.9,
+    "sizeY": 10.8,
+    "sizeZ": 6.72,
+    "tris": 17100
+  },
+  {
+    "id": "jp_house_kawara_2f_a",
+    "file": "meshy/jp_house_kawara_2f_a.glb",
+    "sizeX": 7.88,
+    "sizeY": 9.2,
+    "sizeZ": 8.33,
+    "tris": 18000
+  },
+  {
+    "id": "jp_house_kawara_2f_b",
+    "file": "meshy/jp_house_kawara_2f_b.glb",
+    "sizeX": 9.63,
+    "sizeY": 9.6,
+    "sizeZ": 8.48,
+    "tris": 18000
+  },
+  {
+    "id": "jp_commercial_back_4f",
+    "file": "meshy/jp_commercial_back_4f.glb",
+    "sizeX": 9.09,
+    "sizeY": 14.8,
+    "sizeZ": 9.07,
+    "tris": 18000
+  }
+]

@@ -379,9 +379,19 @@ export function bakeNaniteToDisk(rootDir: string) {
         const px = +obj.position.x.toFixed(3);
         const py = +obj.position.y.toFixed(3);
         const pz = +obj.position.z.toFixed(3);
-        const sc = +obj.scale.x.toFixed(4);
-        const rad = obj.uri.includes("sedan") ? 2.4 : 1.1;
-        const estTris = obj.uri.startsWith("meshy/") ? 11000 : 1600;
+        const sx = +obj.scale.x.toFixed(4);
+        const sy = +obj.scale.y.toFixed(4);
+        const sz = +obj.scale.z.toFixed(4);
+        const scaleVal: number | V3 = sx === sy && sy === sz ? sx : [sx, sy, sz];
+        const maxS = Math.max(sx, sy, sz);
+        const isBldg =
+          obj.uri.includes("jp_apt_") ||
+          obj.uri.includes("jp_office_") ||
+          obj.uri.includes("jp_machiya_") ||
+          obj.uri.includes("jp_house_") ||
+          obj.uri.includes("jp_commercial_");
+        const rad = isBldg ? 13.5 * maxS : obj.uri.includes("sedan") ? 2.4 : 1.1;
+        const estTris = isBldg ? 16000 : obj.uri.startsWith("meshy/") ? 11000 : 1600;
         nodes.push({
           id,
           kind: "model",
@@ -392,8 +402,8 @@ export function bakeNaniteToDisk(rootDir: string) {
           uri: obj.uri,
           pos: [px, py, pz],
           rotY: +obj.rotation.y.toFixed(4),
-          scale: sc,
-          sphere: [px, py + rad * 0.4, pz, rad],
+          scale: scaleVal,
+          sphere: [px, py + rad * 0.45, pz, +rad.toFixed(2)],
           parentError: opts.parentError,
           selfError: opts.selfError,
           triCount: estTris,
@@ -418,7 +428,7 @@ export function bakeNaniteToDisk(rootDir: string) {
   const tier3Batch = new MaterialBatcher();
   buildShinjukuSkyline(tier3Batch, tier3Group, M);
   buildSplineExpressway(tier3Group, M);
-  buildUrbanBackdrop(tier3Batch, M);
+  buildUrbanBackdrop(tier3Batch, tier3Group, M);
   tier3Batch.flushInto(tier3Group, "macro_root");
   ingestSubtree(tier3Group, {
     tier: 3,
@@ -451,7 +461,7 @@ export function bakeNaniteToDisk(rootDir: string) {
   for (let i = 0; i < BUILDINGS.length; i++) {
     buildHeroBuilding(aoyamaBatch, aoyamaRefinedGroup, lightsCollector, M, BUILDINGS[i], Math.floor(bRng.next() * 100000));
   }
-  buildAlleyWalls(aoyamaBatch, lightsCollector, M);
+  buildAlleyWalls(aoyamaBatch, aoyamaRefinedGroup, lightsCollector, M);
   const SH = 0.15;
   addStreetTree(aoyamaBatch, M, -3.55, SH, -31.5, 8.2, 101);
   addStreetTree(aoyamaBatch, M, -3.55, SH, -15.2, 8.6, 155);

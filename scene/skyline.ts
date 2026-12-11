@@ -5,6 +5,7 @@
 import { Color, InstancedMesh, type Object3D } from "@threert/scene";
 import { MaterialBatcher, MeshBuilder, MultiMatBuilder, makeRng } from "./builder.ts";
 import type { StreetMaterials } from "./materials.ts";
+import { placeMeshyBuilding, type MeshyBuildingId } from "./meshy-buildings.ts";
 import { isClearOfRailway } from "./railway.ts";
 
 /** Adds a sculpted iconic Tokyo skyscraper (supports tapered Toranomon tower, rounded twin-peak, finned slab & stepped crown). */
@@ -129,66 +130,147 @@ function addBroadcastSpire(batch: MaterialBatcher, M: StreetMaterials, cx: numbe
   red.cylinder(cx, deckH2 + 3.0, cz, topR * 0.55, 0.22, totalH - deckH2 - 3.0, 7);
 }
 
-/** Compiles 4 varied instanced Tokyo mid-rise building archetypes (14 m x 12 m x 14 m normalized base). */
+/** Compiles 4 articulated 4-sided Tokyo mid-rise building archetypes for the distant 350m..1.5km urban carpet. */
 function compileUrbanCarpetArchetypes(M: StreetMaterials) {
+  const addPunchedGrid4Sides = (
+    wall: MeshBuilder,
+    glass: MeshBuilder,
+    trim: MeshBuilder,
+    x0: number,
+    x1: number,
+    z0: number,
+    z1: number,
+    yStart: number,
+    yEnd: number,
+    floorH: number,
+    withBalconies: boolean,
+  ) => {
+    const w = x1 - x0, d = z1 - z0;
+    const nX = Math.max(3, Math.round(w / 3.1));
+    const nZ = Math.max(2, Math.round(d / 3.2));
+    // Vertical structural pier mullions breaking up flat box walls on all 4 facades
+    for (let ix = 0; ix <= nX; ix++) {
+      const px = x0 + (ix / nX) * w;
+      trim.box(px - 0.18, 0, z0 - 0.14, px + 0.18, yEnd, z0 + 0.04, 1);
+      trim.box(px - 0.18, 0, z1 - 0.04, px + 0.18, yEnd, z1 + 0.14, 1);
+    }
+    for (let iz = 0; iz <= nZ; iz++) {
+      const pz = z0 + (iz / nZ) * d;
+      trim.box(x0 - 0.14, 0, pz - 0.18, x0 + 0.04, yEnd, pz + 0.18, 1);
+      trim.box(x1 - 0.04, 0, pz - 0.18, x1 + 0.14, yEnd, pz + 0.18, 1);
+    }
+    for (let fy = yStart; fy < yEnd - 1.4; fy += floorH) {
+      // 4-sided horizontal spandrel slab band
+      trim.box(x0 - 0.16, fy - 0.16, z0 - 0.16, x1 + 0.16, fy + 0.04, z1 + 0.16, 1);
+      for (let ix = 0; ix < nX; ix++) {
+        const bx0 = x0 + (ix / nX) * w + 0.34;
+        const bx1 = x0 + ((ix + 1) / nX) * w - 0.34;
+        if (bx1 > bx0) {
+          glass.box(bx0, fy + 0.10, z1 - 0.04, bx1, fy + 1.65, z1 + 0.07, 1);
+          glass.box(bx0, fy + 0.10, z0 - 0.07, bx1, fy + 1.65, z0 + 0.04, 1);
+        }
+      }
+      for (let iz = 0; iz < nZ; iz++) {
+        const bz0 = z0 + (iz / nZ) * d + 0.34;
+        const bz1 = z0 + ((iz + 1) / nZ) * d - 0.34;
+        if (bz1 > bz0) {
+          glass.box(x1 - 0.04, fy + 0.10, bz0, x1 + 0.07, fy + 1.65, bz1, 1);
+          glass.box(x0 - 0.07, fy + 0.10, bz0, x0 + 0.04, fy + 1.65, bz1, 1);
+        }
+      }
+      if (withBalconies) {
+        wall.box(x0 + 0.35, fy - 0.14, z1, x1 - 0.35, fy + 0.88, z1 + 0.92, 2);
+        // Balcony privacy partition fins
+        for (let ix = 1; ix < nX; ix++) {
+          const px = x0 + (ix / nX) * w;
+          trim.box(px - 0.08, fy + 0.04, z1, px + 0.08, fy + 2.1, z1 + 0.90, 1);
+        }
+      }
+    }
+  };
+
   const mkArch = (kind: 0 | 1 | 2 | 3) => {
     const mb = new MultiMatBuilder();
     const wall = mb.get(kind === 2 ? M.tokyoMidTerracotta : kind === 3 ? M.tokyoMidSlate : M.tokyoMidWhite);
+    const trim = mb.get(M.tokyoMidGrey);
     const roof = mb.get(M.shitamachiRoofMembrane);
     const glass = mb.get(M.tokyoGlassDark);
     const silver = mb.get(M.tokyoPipeSilver);
+    const steel = mb.get(M.tokyoHvacSteel);
     const hvac = mb.get(M.tokyoHvacWhite);
     const kawara = mb.get(M.kawaraBlueTile);
 
     const hw = 7.4, hd = 6.2, h = 14.0;
     if (kind === 0) {
-      // Broad Japanese apartment slab with recessed dark roof, parapet, balconies & penthouse
+      // Articulated Japanese residential manshon with 4-sided structural grid, partitioned balconies, stair tower & rooftop chillers
       wall.box(-hw, 0, -hd, hw, h, hd, 3.0);
-      roof.box(-hw + 0.45, h - 0.05, -hd + 0.45, hw - 0.45, h + 0.05, hd - 0.45, 2);
-      wall.box(-hw, h, -hd, hw, h + 0.95, -hd + 0.45, 2);
-      wall.box(-hw, h, hd - 0.45, hw, h + 0.95, hd, 2);
-      wall.box(-hw, h, -hd + 0.45, -hw + 0.45, h + 0.95, hd - 0.45, 2);
-      wall.box(hw - 0.45, h, -hd + 0.45, hw, h + 0.95, hd - 0.45, 2);
-      silver.box(-hw - 0.05, h + 0.95, -hd - 0.05, hw + 0.05, h + 1.08, -hd + 0.48, 1);
-      silver.box(-hw - 0.05, h + 0.95, hd - 0.48, hw + 0.05, h + 1.08, hd + 0.05, 1);
-      for (let fy = 3.0; fy < h - 1.2; fy += 3.0) {
-        glass.box(-hw + 0.8, fy, hd - 0.05, hw - 0.8, fy + 1.55, hd + 0.08, 1);
-        glass.box(-hw + 0.8, fy, -hd - 0.08, hw - 0.8, fy + 1.55, -hd + 0.05, 1);
-        wall.box(-hw + 0.4, fy - 0.22, hd, hw - 0.4, fy + 0.05, hd + 0.82, 2);
+      addPunchedGrid4Sides(wall, glass, trim, -hw, hw, -hd, hd, 2.8, h, 2.95, true);
+      // Side external stair & elevator shaft
+      trim.box(hw - 0.2, 0, -2.6, hw + 1.45, h + 2.4, 1.8, 2);
+      roof.box(-hw + 0.45, h - 0.05, -hd + 0.45, hw - 0.45, h + 0.06, hd - 0.45, 2);
+      wall.box(-hw, h, -hd, hw, h + 0.95, -hd + 0.42, 2);
+      wall.box(-hw, h, hd - 0.42, hw, h + 0.95, hd, 2);
+      wall.box(-hw, h, -hd + 0.42, -hw + 0.42, h + 0.95, hd - 0.42, 2);
+      wall.box(hw - 0.42, h, -hd + 0.42, hw, h + 0.95, hd - 0.42, 2);
+      silver.box(-hw - 0.05, h + 0.95, -hd - 0.05, hw + 0.05, h + 1.07, -hd + 0.46, 1);
+      silver.box(-hw - 0.05, h + 0.95, hd - 0.46, hw + 0.05, h + 1.07, hd + 0.05, 1);
+      wall.box(-2.4, h, -2.4, 2.0, h + 2.75, 1.8, 2);
+      silver.cylinder(-0.4, h + 2.75, -0.3, 0.85, 0.85, 1.65, 10);
+      for (const ux of [2.8, 4.4]) {
+        hvac.box(ux, h + 0.06, -3.4, ux + 1.15, h + 1.15, -1.8, 1);
+        steel.box(ux + 0.15, h + 1.15, -3.2, ux + 1.0, h + 1.24, -2.0, 1);
       }
-      wall.box(-2.1, h, -2.2, 2.1, h + 2.6, 1.6, 2);
-      hvac.box(2.8, h + 0.05, -3.2, 5.2, h + 1.15, -1.6, 1);
     } else if (kind === 1) {
-      // Stepped L-profile commercial block
-      wall.box(-hw, 0, -hd, hw, h, hd, 3.0);
-      wall.box(-hw, h, -hd, hw * 0.15, h + 3.8, hd * 0.35, 3.0);
-      roof.box(-hw + 0.4, h - 0.05, -hd + 0.4, hw - 0.4, h + 0.05, hd - 0.4, 2);
-      silver.box(-hw - 0.04, h + 3.8, -hd - 0.04, hw * 0.15 + 0.04, h + 3.96, hd * 0.35 + 0.04, 1);
-      for (let fy = 3.1; fy < h - 1.2; fy += 3.1) {
-        glass.box(-hw - 0.08, fy, -hd + 0.8, hw + 0.08, fy + 1.55, hd - 0.8, 1);
-      }
-      hvac.box(1.5, h + 0.05, 0.5, 5.0, h + 1.35, 3.6, 1);
+      // Multi-tier stepped Tokyo corner office block with recessed podium, upper setback tower & chiller deck
+      const h1 = h * 0.64;
+      wall.box(-hw, 0, -hd, hw, h1, hd, 3.0);
+      addPunchedGrid4Sides(wall, glass, trim, -hw, hw, -hd, hd, 2.9, h1, 3.0, false);
+      wall.box(-hw + 0.6, h1, -hd + 0.6, hw * 0.55, h + 3.2, hd - 0.4, 3.0);
+      addPunchedGrid4Sides(wall, glass, trim, -hw + 0.6, hw * 0.55, -hd + 0.6, hd - 0.4, h1 + 0.4, h + 3.2, 2.9, false);
+      roof.box(-hw + 0.4, h1 - 0.04, -hd + 0.4, hw - 0.4, h1 + 0.06, hd - 0.4, 2);
+      roof.box(-hw + 0.95, h + 3.15, -hd + 0.95, hw * 0.55 - 0.35, h + 3.26, hd - 0.75, 2);
+      silver.box(-hw + 0.55, h + 3.2, -hd + 0.55, hw * 0.55 + 0.05, h + 3.36, hd - 0.35, 1);
+      hvac.box(hw * 0.55 + 0.6, h1 + 0.06, -2.5, hw - 0.8, h1 + 1.45, 2.2, 1);
+      steel.cylinder(-2.0, h + 3.26, 0.0, 0.12, 0.04, 4.2, 5);
     } else if (kind === 2) {
-      // Warm terracotta/brick mansion block
-      wall.box(-hw, 0, -hd, hw, h, hd, 3.0);
-      roof.box(-hw + 0.45, h - 0.05, -hd + 0.45, hw - 0.45, h + 0.05, hd - 0.45, 2);
-      wall.box(-hw, h, -hd, hw, h + 1.0, -hd + 0.45, 2);
-      wall.box(-hw, h, hd - 0.45, hw, h + 1.0, hd, 2);
-      wall.box(-hw, h, -hd + 0.45, -hw + 0.45, h + 1.0, hd - 0.45, 2);
-      wall.box(hw - 0.45, h, -hd + 0.45, hw, h + 1.0, hd - 0.45, 2);
-      for (let fy = 2.9; fy < h - 1.2; fy += 2.95) {
-        glass.box(-hw + 0.9, fy, hd - 0.06, hw - 0.9, fy + 1.45, hd + 0.08, 1);
-        wall.box(-hw + 0.5, fy - 0.14, hd, hw - 0.5, fy + 0.78, hd + 0.88, 2);
-      }
-      wall.box(1.0, h, -2.0, 4.8, h + 2.4, 2.0, 2);
-      hvac.box(-5.0, h + 0.05, -2.5, -2.0, h + 1.20, 1.5, 1);
+      // Warm terracotta L-wing urban apartment building with wrap-around gallery corridors & pitched mechanical crown
+      wall.box(-hw, 0, -hd, hw * 0.38, h + 1.4, hd, 3.0);
+      wall.box(hw * 0.38, 0, -hd, hw, h * 0.78, hd * 0.42, 3.0);
+      addPunchedGrid4Sides(wall, glass, trim, -hw, hw * 0.38, -hd, hd, 2.85, h + 1.4, 2.9, true);
+      addPunchedGrid4Sides(wall, glass, trim, hw * 0.38, hw, -hd, hd * 0.42, 2.85, h * 0.78, 2.9, false);
+      roof.box(-hw + 0.4, h + 1.35, -hd + 0.4, hw * 0.38 - 0.4, h + 1.46, hd - 0.4, 2);
+      roof.box(hw * 0.38 + 0.3, h * 0.78 - 0.04, -hd + 0.4, hw - 0.4, h * 0.78 + 0.06, hd * 0.42 - 0.4, 2);
+      wall.box(-hw, h + 1.4, -hd, hw * 0.38, h + 2.25, -hd + 0.4, 2);
+      wall.box(-hw, h + 1.4, hd - 0.4, hw * 0.38, h + 2.25, hd, 2);
+      hvac.box(-5.2, h + 1.46, -2.6, -2.2, h + 2.65, 1.4, 1);
+      steel.box(-1.4, h + 1.46, -1.8, 1.4, h + 3.6, 1.6, 1);
     } else {
-      // Low-rise pitched kawara-roofed residential cluster (4 tight houses catching crisp golden roof glints!)
-      const subs: [number, number][] = [[-3.7, -3.1], [3.7, -3.1], [-3.7, 3.1], [3.7, 3.1]];
-      for (const [sx, sz] of subs) {
-        wall.box(sx - 3.2, 0, sz - 2.7, sx + 3.2, 7.2, sz + 2.7, 2.5);
-        kawara.quad([sx - 3.4, 7.1, sz - 2.9], [sx + 3.4, 7.1, sz - 2.9], [sx + 2.6, 9.8, sz], [sx - 2.6, 9.8, sz]);
-        kawara.quad([sx + 3.4, 7.1, sz + 2.9], [sx - 3.4, 7.1, sz + 2.9], [sx - 2.6, 9.8, sz], [sx + 2.6, 9.8, sz]);
+      // Articulated 4-house Shitamachi residential compound with varied heights, eaves, balconies & pitched kawara roofs
+      const subs: [sx: number, sz: number, eh: number, alongZ: boolean][] = [
+        [-3.8, -3.2, 6.8, false],
+        [ 3.7, -3.0, 7.9, true],
+        [-3.6,  3.2, 7.6, true],
+        [ 3.8,  3.1, 6.5, false],
+      ];
+      for (const [sx, sz, eh, alongZ] of subs) {
+        wall.box(sx - 3.0, 0, sz - 2.5, sx + 3.0, eh, sz + 2.5, 2.4);
+        trim.box(sx - 3.12, eh * 0.52 - 0.1, sz - 2.62, sx + 3.12, eh * 0.52 + 0.08, sz + 2.62, 1);
+        glass.box(sx - 1.8, eh - 2.1, sz - 2.56, sx + 1.8, eh - 0.85, sz + 2.56, 1);
+        glass.box(sx - 3.06, eh - 2.1, sz - 1.5, sx + 3.06, eh - 0.85, sz + 1.5, 1);
+        // Projecting 2F veranda & ground porch eave
+        trim.box(sx - 1.8, eh * 0.52, sz + 2.5, sx + 1.6, eh * 0.52 + 0.85, sz + 3.15, 1);
+        const topY = eh + 2.45;
+        if (!alongZ) {
+          kawara.quad([sx - 3.35, eh - 0.15, sz - 2.85], [sx + 3.35, eh - 0.15, sz - 2.85], [sx + 2.2, topY, sz], [sx - 2.2, topY, sz]);
+          kawara.quad([sx + 3.35, eh - 0.15, sz + 2.85], [sx - 3.35, eh - 0.15, sz + 2.85], [sx - 2.2, topY, sz], [sx + 2.2, topY, sz]);
+          kawara.tri([sx - 3.35, eh - 0.15, sz + 2.85], [sx - 3.35, eh - 0.15, sz - 2.85], [sx - 2.2, topY, sz]);
+          kawara.tri([sx + 3.35, eh - 0.15, sz - 2.85], [sx + 3.35, eh - 0.15, sz + 2.85], [sx + 2.2, topY, sz]);
+        } else {
+          kawara.quad([sx - 3.35, eh - 0.15, sz + 2.85], [sx - 3.35, eh - 0.15, sz - 2.85], [sx, topY, sz - 1.8], [sx, topY, sz + 1.8]);
+          kawara.quad([sx + 3.35, eh - 0.15, sz - 2.85], [sx + 3.35, eh - 0.15, sz + 2.85], [sx, topY, sz + 1.8], [sx, topY, sz - 1.8]);
+          kawara.tri([sx - 3.35, eh - 0.15, sz - 2.85], [sx + 3.35, eh - 0.15, sz - 2.85], [sx, topY, sz - 1.8]);
+          kawara.tri([sx + 3.35, eh - 0.15, sz + 2.85], [sx - 3.35, eh - 0.15, sz + 2.85], [sx, topY, sz + 1.8]);
+        }
       }
     }
     return mb.buildParts().parts;
@@ -330,15 +412,17 @@ export function buildShinjukuSkyline(batch: MaterialBatcher, parent: Object3D, M
     0xdcd8d0, // pale concrete
   ];
 
-  for (let gx = -520; gx <= 1520; gx += 22) {
-    for (let gz = -480; gz <= 1620; gz += 22) {
+  for (let gx = -1080; gx <= 1520; gx += 22) {
+    for (let gz = -960; gz <= 1620; gz += 22) {
       // Keep Zone 1 (Aoyama-Koji hero street) untouched
-      if (gx > -36 && gx < 36 && gz > -66 && gz < 74) continue;
+      if (gx > -52 && gx < 36 && gz > -66 && gz < 88) continue;
       // Keep Zone 2 (Shitamachi rooftop quarter) untouched
       if (gx >= 32 && gx <= 162 && gz >= -56 && gz <= 74) continue;
-      // Keep Zone 3 (Railway viaduct junction & curated railway-side apartments) untouched
+      // Keep Zone 3 curated railway-side apartment band untouched (`s in [-76..118], |lat| < 68`)
       const dxR = gx - 182, dzR = gz - 56;
-      if (Math.hypot(dxR, dzR) < 105) continue;
+      const sR = dxR * 0.58 + dzR * 0.8146;
+      const latR = dxR * -0.8146 + dzR * 0.58;
+      if (sR > -78 && sR < 120 && Math.abs(latR) < 69) continue;
       if (!isClearOfRailway(gx, gz, 13.0)) continue;
       // Keep generous breathing corridor around the sweeping curved Shuto Expressway interchange!
       if (!isClearOfExpressway(gx, gz)) continue;
@@ -370,7 +454,32 @@ export function buildShinjukuSkyline(batch: MaterialBatcher, parent: Object3D, M
       if (ox + oz > 1150 && archIdx !== 3) sy *= rng.range(1.15, 1.65);
 
       const rot = rng.next() < 0.5 ? 0 : Math.PI * 0.5;
-      pools[archIdx].push({ x: ox, z: oz, sx, sy, sz, rot, tint: rng.pick(wallTints) });
+      // Within 260 m of the fly-in / railway / Shitamachi corridor, place real high-detail 18k-tri Meshy PBR buildings
+      // (sharing the 8 GPU BLASes!) so mid-altitude shots see zero procedural low-poly blocks!
+      const nearFlyCorridor = Math.hypot(ox - 115, oz - 25) < 265;
+      if (nearFlyCorridor) {
+        const midIds: MeshyBuildingId[] = [
+          "jp_apt_cream_5f",
+          "jp_apt_brick_6f",
+          "jp_apt_grey_7f",
+          "jp_commercial_back_4f",
+          "jp_office_midrise_8f",
+          "jp_house_kawara_2f_a",
+          "jp_house_kawara_2f_b",
+        ];
+        const midId = archIdx === 3
+          ? (rng.next() < 0.5 ? "jp_house_kawara_2f_a" : "jp_house_kawara_2f_b")
+          : midIds[Math.floor(rng.next() * 5)];
+        const targetH = archIdx === 3 ? 9.5 * sy : 14.5 * sy;
+        placeMeshyBuilding(parent, midId, ox, oz, {
+          w: 13.5 * sx,
+          d: 11.5 * sz,
+          h: targetH,
+          yaw: rot + (rng.next() < 0.5 ? Math.PI : 0),
+        });
+      } else {
+        pools[archIdx].push({ x: ox, z: oz, sx, sy, sz, rot, tint: rng.pick(wallTints) });
+      }
     }
   }
 
@@ -414,7 +523,7 @@ export function buildShinjukuSkyline(batch: MaterialBatcher, parent: Object3D, M
   for (let gx = -1000; gx <= 3800; gx += 46) {
     for (let gz = -800; gz <= 3800; gz += 46) {
       // Skip inner region already densely populated by high-detail carpet above
-      if (gx >= -520 && gx <= 1520 && gz >= -480 && gz <= 1620) continue;
+      if (gx >= -1080 && gx <= 1520 && gz >= -960 && gz <= 1620) continue;
       // Only populate forward/flanking horizon visible from View 1 looking NE (+X, +Z)
       if (gx + gz < -250) continue;
       const dist = Math.hypot(gx + 200, gz + 200);

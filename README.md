@@ -20,7 +20,7 @@ A single continuous, real-time hardware path-traced 3D Tokyo cityscape built on 
 
 ## Nanite-Style Hierarchical Cluster-DAG Streaming
 
-Static geometry across the 3.6 km city is compiled offline by `tools/bake-nanite.ts` (invoked automatically by `tools/bundle.ts`) into `clusters/manifest.json` and `clusters/pages.bin` (~22.6 MB, 410 spatial clusters, 1.79M static virtual triangles + dynamic instanced vehicles, trains, and skinned walkers):
+Static geometry across the 3.6 km city is compiled offline by `tools/bake-nanite.ts` (invoked automatically by `tools/bundle.ts`) into `clusters/manifest.json` and `clusters/pages.bin` (~21.4 MB, 752 spatial clusters, 19.51M static virtual instanced/meshlet triangles in 77.15 MB shared GPU BLAS + dynamic instanced vehicles, trains, and skinned walkers):
 
 - **Spatial KD-Tree Meshlet Partitioning**: Architectural, street, rooftop, viaduct, and skyline meshes are recursively split along their longest axis into compact spatial meshlets (`<= 2,048` triangles) with tight bounding spheres `[cx, cy, cz, r]`.
 - **Monotonic Screen-Space Error Cut**: Every DAG node carries strictly monotonic geometric error bounds (`parentError > selfError >= 0` in metres). Each frame, `NaniteClusterDAG` (`scene/nanite-dag.ts`) evaluates projected screen-space error against a `1.05 px` threshold with `0.78×` hysteresis and `0.65 s` camera-velocity lookahead.
@@ -111,5 +111,5 @@ Click the viewport to capture mouse look (`Esc` to release):
 
 - **Engine**: [ThreeRT](https://github.com/meshy-dev/ThreeRT) (included as `engine/` git submodule)
 - **PBR Textures & Architectural/Botanical Models**: [Poly Haven](https://polyhaven.com/license) (CC0 — fetched on demand via `tools/setup.sh`)
-- **Hero Street Props, Vehicles & Rigged Pedestrians (`meshy/*.glb`)**: Generated & rigged via Meshy PBR + Neural Auto-Rigging (optimized 1K embedded textures, standard glTF 2.0)
+- **Hero Street Props, Vehicles, Rigged Pedestrians & Tokyo Building Archetypes (`meshy/*.glb`)**: Generated & rigged via Meshy PBR + Neural Auto-Rigging (`tools/gen-buildings.ts`, `tools/rig-commuters.ts` — optimized 1K embedded textures, normalized grounded footprints, standard glTF 2.0)
 - **Code**: MIT License — see [LICENSE](LICENSE)
