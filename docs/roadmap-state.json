@@ -131,6 +131,7 @@
       "title": "Skin SSS/Sheen, Motion Matching, Foot-IK & 300+ Hybrid VAT Crowd",
       "status": "done",
       "completedAt": "2026-12-11T22:29:00+08:00",
+      "walkStreetCommit": "bfb27ad",
       "engineCommit": "a528392",
       "metrics": {
         "resolution": "1920x1080",
@@ -167,6 +168,7 @@
       "title": "4-Wheel Suspension Vehicles, Signalized Traffic Graph & Tire Spray",
       "status": "done",
       "completedAt": "2026-12-11T22:29:00+08:00",
+      "walkStreetCommit": "bfb27ad",
       "engineCommit": "a528392",
       "metrics": {
         "resolution": "1920x1080",
