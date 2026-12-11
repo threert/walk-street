@@ -34,11 +34,12 @@ import {
 } from "@threert/scene";
 import { defineGame, type FrameContext } from "@threert/gameplay";
 import type { V3 } from "./builder.ts";
-import { roadCrownY } from "./buildings.ts";
+import { CrowdSystem, streetGroundHeightAt } from "./crowd.ts";
 import { LivingTokyoSystem, sampleExpresswayCurves } from "./living.ts";
 import { createStreetMaterials, type StreetMaterials } from "./materials.ts";
 import { NaniteClusterDAG } from "./nanite-dag.ts";
 import { RailwayTrainSystem } from "./railway.ts";
+import { TrafficSystem } from "./traffic.ts";
 import { EaveDripSystem, WindField } from "./weather-physics.ts";
 
 type Mood = "golden" | "day" | "dusk" | "night";
@@ -331,11 +332,30 @@ let weatherLocked = false;
 let curWet = 0.08;
 let curRain = 0.0;
 let livingCity: LivingTokyoSystem | null = null;
+let crowdSystem: CrowdSystem | null = null;
+let trafficSystem: TrafficSystem | null = null;
 let trainSystem: RailwayTrainSystem | null = null;
 let eaveDrips: EaveDripSystem | null = null;
 let windField: WindField | null = null;
 let lastNaniteLogSec = -10;
 let simElapsedSec = 0;
+
+function currentSssNits(p: MoodPreset): number {
+  return 1.9 * Math.pow(2, (p.ev - 4.85) * 0.85);
+}
+
+function currentSunElevFactor(p: MoodPreset): number {
+  return Math.max(-1, Math.min(1, p.sunElev / 34.0));
+}
+
+function syncCrowdAndTrafficZeroDt() {
+  if (crowdSystem) {
+    crowdSystem.update(0, cam.pos, curRain, currentSssNits(activePreset), currentSunElevFactor(activePreset));
+  }
+  if (trafficSystem) {
+    trafficSystem.update(0, crowdSystem, curRain, curNightFactor > 0.35);
+  }
+}
 
 const cam = {
   pos: [...HERO_VIEWS[0].pos] as V3,
@@ -367,10 +387,7 @@ function setView(v: HeroView, camera: PerspectiveCamera) {
 }
 
 function groundHeightAt(x: number, z: number): number {
-  if (Math.abs(x) < 2.35) return roadCrownY(x);
-  if (Math.abs(x) < 2.75) return -0.01;
-  if (Math.abs(z) < 2.4 && Math.abs(x) < 2.97) return 0.04;
-  return 0.15;
+  return streetGroundHeightAt(x, z);
 }
 
 function clampWalkPos(x: number, z: number): [number, number] {
@@ -706,9 +723,11 @@ function buildScene(room: string) {
     1080,
   );
 
-  // 2. Dynamic Live Systems: Crossing Bullet Trains + Shuto Expressway Vehicles + Rigged Walking Pedestrians + Unified Wind Field
+  // 2. Dynamic Live Systems: Crossing Bullet Trains + Shuto Expressway Vehicles + 348-Agent Hybrid Crowd + 4-Wheel Signalized Traffic + Unified Wind Field
   trainSystem = new RailwayTrainSystem(scene, mats);
-  livingCity = new LivingTokyoSystem(scene, mats, sampleExpresswayCurves(), true);
+  livingCity = new LivingTokyoSystem(scene, mats, sampleExpresswayCurves(), false);
+  crowdSystem = new CrowdSystem(scene);
+  trafficSystem = new TrafficSystem(scene, mats);
   windField = new WindField(scene, mats);
   windField.update(0, curRain);
 
@@ -739,9 +758,57 @@ function buildScene(room: string) {
     applyMood(mood, camera, true);
   }
 
+  // Optional deterministic weather / simulation warm-up modifiers in room string (e.g. `walk-night-rain0.46-wet0.95-cloud0.05-sim23.5@x,y,z`)
+  const rainMatch = roomBase.match(/-rain([0-9.]+)/);
+  const wetMatch = roomBase.match(/-wet([0-9.]+)/);
+  const cloudMatch = roomBase.match(/-cloud([0-9.]+)/);
+  const simMatch = roomBase.match(/-sim([0-9.]+)/);
+  if (cloudMatch) {
+    const cov = Math.max(0, Math.min(1, Number(cloudMatch[1])));
+    if (cov <= 0.001) {
+      sky.clouds = null;
+    } else {
+      sky.setClouds(+cov.toFixed(4), {
+        altitude: 1350,
+        thickness: 1350,
+        density: 0.058,
+        wind: [22, 34],
+        silverLining: +activePreset.cloudSilver.toFixed(3),
+        nightGlow: +activePreset.cloudNightGlow.toFixed(3),
+      });
+    }
+  }
+  if (wetMatch) {
+    weatherLocked = true;
+    curWet = Math.max(0, Math.min(1, Number(wetMatch[1])));
+    scene.wetness = curWet;
+  }
+  if (rainMatch) {
+    weatherLocked = true;
+    curRain = Math.max(0, Math.min(1, Number(rainMatch[1])));
+    scene.rain = curRain;
+  }
+  if (simMatch) {
+    const targetSec = Math.max(0, Math.min(120, Number(simMatch[1])));
+    const stepDt = 1 / 30;
+    const steps = Math.round(targetSec / stepDt);
+    const sssNits = currentSssNits(activePreset);
+    const sunElevF = currentSunElevFactor(activePreset);
+    const nightMode = curNightFactor > 0.35;
+    for (let s = 0; s < steps; s++) {
+      simElapsedSec += stepDt;
+      if (trainSystem) trainSystem.update(simElapsedSec + trainTimeOffset);
+      if (livingCity) livingCity.update(stepDt, nightMode);
+      if (crowdSystem) crowdSystem.update(stepDt, cam.pos, curRain, sssNits, sunElevF);
+      if (trafficSystem) trafficSystem.update(stepDt, crowdSystem, curRain, nightMode);
+    }
+    if (windField) windField.update(simElapsedSec, curRain);
+  }
+
   // Stream initial DAG cut for starting camera pose so frame 0 has zero missing foreground clusters
   naniteDag.flushImmediate(camera);
   updateLightIntensities(activePreset, mood === "day" && !blendActive ? 0 : 1, cam.pos);
+  syncCrowdAndTrafficZeroDt();
   printNaniteTelemetry();
 
   return {
@@ -828,7 +895,10 @@ export default defineGame<Record<string, never>>({
       cam.flyIn = false;
       setView({ name: "Custom", pos: pl.pos, target: pl.target, fov: pl.fov ?? w.camera.fov, fly: true }, w.camera);
       updateLightIntensities(activePreset, mood === "day" && !blendActive ? 0 : 1, cam.pos);
-      if (pl.flushNanite && naniteDag) naniteDag.flushImmediate(w.camera);
+      if (pl.flushNanite) {
+        if (naniteDag) naniteDag.flushImmediate(w.camera);
+        syncCrowdAndTrafficZeroDt();
+      }
     },
     set_flyin: (w, payload: unknown) => {
       const pl = payload as { u?: number; dt?: number; flush?: boolean } | undefined;
@@ -842,9 +912,10 @@ export default defineGame<Record<string, never>>({
         if (pl.flush) naniteDag.flushImmediate(w.camera);
         else naniteDag.update(w.camera, pl.dt ?? 1 / 24);
       }
+      syncCrowdAndTrafficZeroDt();
     },
     advance_flyin_sim: (w, payload: unknown) => {
-      // Fast-forwards `steps` simulation ticks (camera, mood, Nanite DAG streaming, trains & walkers) without GPU ray passes;
+      // Fast-forwards `steps` simulation ticks (camera, mood, Nanite DAG streaming, trains, crowd & traffic) without GPU ray passes;
       // used by `--smoke` to test the exact 384-tick progressive streaming state at key moments along the flight.
       const pl = payload as { steps?: number; dt?: number } | undefined;
       const steps = Math.max(0, Math.round(pl?.steps ?? 0));
@@ -859,9 +930,33 @@ export default defineGame<Record<string, never>>({
         if (naniteDag) naniteDag.update(w.camera, stepDt);
         if (trainSystem) trainSystem.update(simElapsedSec + trainTimeOffset);
         if (livingCity) livingCity.update(stepDt, curNightFactor > 0.35);
+        if (crowdSystem) {
+          crowdSystem.update(stepDt, cam.pos, curRain, currentSssNits(activePreset), currentSunElevFactor(activePreset));
+        }
+        if (trafficSystem) {
+          trafficSystem.update(stepDt, crowdSystem, curRain, curNightFactor > 0.35);
+        }
         if (windField) windField.update(simElapsedSec, curRain);
       }
       printNaniteTelemetry();
+    },
+    advance_street_sim: (_w, payload: unknown) => {
+      // Fast-forwards coupled Phase 3 pedestrian crowd + signalized vehicle traffic simulation by `steps * dt` seconds
+      // without moving a custom diagnostic camera!
+      const pl = payload as { steps?: number; dt?: number } | undefined;
+      const steps = Math.max(0, Math.round(pl?.steps ?? 0));
+      const stepDt = pl?.dt ?? 1 / 30;
+      const sssNits = currentSssNits(activePreset);
+      const sunElevF = currentSunElevFactor(activePreset);
+      const nightMode = curNightFactor > 0.35;
+      for (let s = 0; s < steps; s++) {
+        simElapsedSec += stepDt;
+        if (trainSystem) trainSystem.update(simElapsedSec + trainTimeOffset);
+        if (livingCity) livingCity.update(stepDt, nightMode);
+        if (crowdSystem) crowdSystem.update(stepDt, cam.pos, curRain, sssNits, sunElevF);
+        if (trafficSystem) trafficSystem.update(stepDt, crowdSystem, curRain, nightMode);
+        if (windField) windField.update(simElapsedSec, curRain);
+      }
     },
     set_mood_blend: (w, payload: unknown) => {
       const pl = payload as { from?: Mood; to?: Mood; t?: number } | undefined;
@@ -869,6 +964,7 @@ export default defineGame<Record<string, never>>({
       if (!(pl.from in MOODS) || !(pl.to in MOODS)) return;
       weatherLocked = false;
       blendMood(pl.from, pl.to, pl.t, w.camera);
+      syncCrowdAndTrafficZeroDt();
     },
     set_weather: (_w, payload: unknown) => {
       const pl = payload as { wetness?: number; rain?: number; cloudCover?: number; wind?: [number, number] } | undefined;
@@ -898,6 +994,7 @@ export default defineGame<Record<string, never>>({
         }
       }
       if (windField) windField.update(simElapsedSec, curRain);
+      syncCrowdAndTrafficZeroDt();
     },
     set_train_offset: (_w, payload: unknown) => {
       const pl = payload as { offset?: number } | undefined;
@@ -1073,12 +1170,19 @@ export default defineGame<Record<string, never>>({
     }
     updateLightIntensities(preset, mood === "day" && !blendActive ? 0 : 1, cam.pos);
 
-    // 4. Live animated bullet trains + Shuto Expressway traffic + rigged walking pedestrians + Unified Gusting Wind Field
+    // 4. Live animated bullet trains + Shuto Expressway traffic + 348-agent hybrid crowd + 4-wheel signalized street traffic + Unified Gusting Wind Field
+    const nightMode = curNightFactor > 0.35;
     if (trainSystem) {
       trainSystem.update(simElapsedSec + trainTimeOffset);
     }
     if (livingCity) {
-      livingCity.update(dt, curNightFactor > 0.35);
+      livingCity.update(dt, nightMode);
+    }
+    if (crowdSystem) {
+      crowdSystem.update(dt, cam.pos, curRain, currentSssNits(preset), currentSunElevFactor(preset));
+    }
+    if (trafficSystem) {
+      trafficSystem.update(dt, crowdSystem, curRain, nightMode);
     }
     if (windField) {
       windField.update(f.time, curRain);

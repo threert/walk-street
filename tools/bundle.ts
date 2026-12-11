@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { bundleGame } from "../engine/tools/bundle-game.ts";
+import { bakeCrowdAndVehiclesToDisk } from "./bake-crowd-poses.ts";
 import { bakeModularMicroTextures } from "./gen-modular-kit.ts";
 
 const require = createRequire(import.meta.url);
@@ -13,6 +14,16 @@ const esbuild = require("../engine/node_modules/esbuild");
 const root = resolve(import.meta.dirname, "..");
 if (!existsSync(join(root, "tex/modular-micro-nor.png")) || !existsSync(join(root, "tex/modular-micro-rma.png"))) {
   bakeModularMicroTextures(root);
+}
+if (
+  process.argv.includes("--bake") ||
+  process.argv.includes("--bake-crowd") ||
+  !existsSync(join(root, "clusters/crowd-poses.json")) ||
+  !existsSync(join(root, "clusters/crowd-poses.bin")) ||
+  !existsSync(join(root, "clusters/vehicle-parts.json")) ||
+  !existsSync(join(root, "clusters/vehicle-parts.bin"))
+) {
+  bakeCrowdAndVehiclesToDisk(root);
 }
 const forceBake =
   process.argv.includes("--bake") ||

@@ -170,19 +170,46 @@ const WALK_ASPHALT = new MaterialFunction("walk_asphalt", {
 
     // 4. EMBEDDED WORN ROAD PAINT (soft sun-faded off-white with coarse aggregate chipping through!)
     var paint = 0.0;
-    if (abs(p.z) < 1.95 && abs(p.x) < 2.15) {
+    // Three Aoyama-Koji zebra crosswalks (South z=-25.5, Central z=0.0, North z=+25.2) + North T-Junction leg (z=+39.0)
+    let dz0 = abs(p.z);
+    let dzN = abs(p.z - 25.2);
+    let dzS = abs(p.z + 25.5);
+    let dzT = abs(p.z - 39.0);
+    let dzCross = min(min(dz0, dzN), min(dzS, dzT));
+    if (dzCross < 1.85 && abs(p.x) < 2.15) {
         let gx = abs(p.x - round(p.x / 0.92) * 0.92);
-        let bar = (1.0 - smoothstep(0.20, 0.24, gx)) * (1.0 - smoothstep(1.86, 1.94, abs(p.z)));
+        let bar = (1.0 - smoothstep(0.20, 0.24, gx)) * (1.0 - smoothstep(1.76, 1.84, dzCross));
         paint = max(paint, bar);
     }
-    if (p.z > -4.05 && p.z < -3.72 && p.x > -2.18 && p.x < -0.14) { paint = 1.0; }
-    if (p.z > 3.72 && p.z < 4.05 && p.x > 0.14 && p.x < 2.18) { paint = 1.0; }
-    if (abs(p.z) > 2.35 && abs(p.z) < 46.0) {
+    // White stop lines for northbound lane (x in [-2.18, -0.14]) & southbound lane (x in [0.14, 2.18])
+    let nbLane = p.x > -2.18 && p.x < -0.14;
+    let sbLane = p.x > 0.14 && p.x < 2.18;
+    if (nbLane && ((p.z > -4.05 && p.z < -3.72) || (p.z > 21.30 && p.z < 21.65) || (p.z > -29.40 && p.z < -29.05) || (p.z > 35.40 && p.z < 35.75))) { paint = 1.0; }
+    if (sbLane && ((p.z > 3.72 && p.z < 4.05) || (p.z > 28.75 && p.z < 29.10) || (p.z > -21.95 && p.z < -21.60))) { paint = 1.0; }
+
+    // North T-Junction East-West Avenue (z in [41.0, 48.8], center z = 44.9) & South Cross-Avenue (center z = -44.9)
+    for (var av = -1; av <= 1; av += 2) {
+        let zc = f32(av) * 44.9;
+        let dzA = p.z - zc;
+        if (abs(dzA) < 3.7) {
+            let dxCross = min(abs(p.x + 5.0), abs(p.x - 5.0));
+            if (dxCross < 1.65 && abs(dzA) < 3.25) {
+                let gz = abs(dzA - round(dzA / 0.92) * 0.92);
+                let barA = (1.0 - smoothstep(0.20, 0.24, gz)) * (1.0 - smoothstep(1.55, 1.65, dxCross));
+                paint = max(paint, barA);
+            }
+            if (dzA > 0.15 && dzA < 3.25 && p.x > -8.15 && p.x < -7.80) { paint = 1.0; }
+            if (dzA < -0.15 && dzA > -3.25 && p.x > 7.80 && p.x < 8.15) { paint = 1.0; }
+            if (abs(dzA) < 0.065 && abs(p.x) > 8.6 && fract((p.x + 48.0) / 5.0) < 0.45) { paint = max(paint, 0.90); }
+        }
+    }
+
+    if (dzCross > 2.25 && abs(p.z) < 40.6) {
         let onLeftEdge = abs(p.x + 2.16) < 0.062;
         let onRightEdge = abs(p.x - 2.16) < 0.062 && !(p.z > 3.4 && p.z < 10.2);
         if (onLeftEdge || onRightEdge) { paint = max(paint, 0.92); }
     }
-    if (abs(p.x) < 0.060 && abs(p.z) > 4.6 && abs(p.z) < 45.0) {
+    if (abs(p.x) < 0.060 && dz0 > 4.5 && dzN > 4.3 && dzS > 4.3 && abs(p.z) < 35.0) {
         let dash = fract((p.z + 44.0) / 5.0);
         if (dash < 0.45) { paint = max(paint, 0.90); }
     }

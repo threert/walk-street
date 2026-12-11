@@ -114,13 +114,28 @@ export function buildStreetscape(batch: MaterialBatcher, M: StreetMaterials, pro
   // 2. Crowned parabolic asphalt roadway (x in [-2.35, +2.35], 8 longitudinal strips for smooth drainage camber!)
   const strips = 8;
   const xMinR = -2.35, xMaxR = 2.35;
-  const roadZ = unifiedPocket ? 51.5 : 56;
+  const roadZ = 41.0;
   for (let s = 0; s < strips; s++) {
     const xa = xMinR + (s / strips) * (xMaxR - xMinR);
     const xb = xMinR + ((s + 1) / strips) * (xMaxR - xMinR);
     const ya = roadCrownY(xa);
     const yb = roadCrownY(xb);
     asphalt.quad([xa, ya, roadZ], [xb, yb, roadZ], [xb, yb, -roadZ], [xa, ya, -roadZ]);
+  }
+  // North T-Junction East-West Avenue (z in [41.0, 48.8]) & South Cross-Avenue (z in [-48.8, -41.0]):
+  // Flush crowned wet-reflective asphalt so turning vehicles, brake lights & tire spray reflect continuously!
+  for (const zCenter of [44.9, -44.9]) {
+    const zHalf = 3.9;
+    const aveStrips = 6;
+    for (let s = 0; s < aveStrips; s++) {
+      const za = zCenter - zHalf + (s / aveStrips) * (zHalf * 2);
+      const zb = zCenter - zHalf + ((s + 1) / aveStrips) * (zHalf * 2);
+      const ua = (za - zCenter) / zHalf;
+      const ub = (zb - zCenter) / zHalf;
+      const ya = 0.028 * (1 - ua * ua);
+      const yb = 0.028 * (1 - ub * ub);
+      asphalt.quad([-46.0, ya, zb], [46.0, ya, zb], [46.0, yb, za], [-46.0, yb, za]);
+    }
   }
   // Cross-street asphalt aprons (seamlessly meeting cooked 6.14 km road at y = 0.0 when unified!)
   if (!unifiedPocket) {
@@ -133,7 +148,7 @@ export function buildStreetscape(batch: MaterialBatcher, M: StreetMaterials, pro
     asphalt.box(18.5, -0.06, -40.5, 45.8, -0.005, 40.5, 1);
   }
 
-  // 3. Precast concrete L-shaped drainage gutter channels (x in [-2.75..-2.35] and [2.35..2.75])
+  // 3. Precast concrete L-shaped drainage gutter channels (x in [-2.75..-2.35] and [2.35..2.75], z in [-41..+41])
   // Slopes smoothly from y = 0.0 at asphalt edge down to y = -0.022 at curb toe, segmented with dark expansion joints!
   const catchBasinZs = [-36, -28, -20, -12, 12, 20, 28, 36];
   const isCatchBasin = (z: number) => catchBasinZs.some((bz) => Math.abs(z - bz) < 0.42);
@@ -145,12 +160,12 @@ export function buildStreetscape(batch: MaterialBatcher, M: StreetMaterials, pro
     const xHi = Math.max(xRoad, xCurb);
 
     // Dark recessed bitumen expansion joint between asphalt and precast concrete gutter
-    seam.box(xRoad - 0.014, -0.008, -54, xRoad + 0.014, 0.002, 54, 1);
+    seam.box(xRoad - 0.014, -0.008, -41.0, xRoad + 0.014, 0.002, 41.0, 1);
     // Sub-gutter dark drainage pit floor under catch basins
-    seam.box(xLo, -0.09, -54, xHi, -0.06, 54, 1);
+    seam.box(xLo, -0.09, -41.0, xHi, -0.06, 41.0, 1);
 
-    for (let z = -52.8; z < 52.8; z += 1.2) {
-      const z0 = z, z1 = z + 1.185;
+    for (let z = -40.8; z < 40.8; z += 1.2) {
+      const z0 = z, z1 = Math.min(41.0, z + 1.185);
       const zMid = (z0 + z1) * 0.5;
       if (isCatchBasin(zMid)) {
         // Recessed storm-drain catch basin: concrete end cheeks + sunken cast-iron frame + 9 individual flush grate bars!
@@ -183,28 +198,43 @@ export function buildStreetscape(batch: MaterialBatcher, M: StreetMaterials, pro
         }
       }
       // Dark recessed 1.5 cm mortar joint between gutter blocks
-      seam.box(xLo, -0.025, z1, xHi, -0.006, z + 1.2, 1);
+      seam.box(xLo, -0.025, z1, xHi, -0.006, Math.min(41.0, z + 1.2), 1);
     }
   }
 
-  // 4. Sidewalks (y = SH = 0.15 m) & Chamfered Granite Curbstones
+  // 4. Sidewalks (y = SH = 0.15 m) & Chamfered Granite Curbstones (terminating cleanly at z = ±41.0 cross-avenues!)
   const SH = 0.15;
   const heroSidewalkY = SH;
-  sidewalk.box(-6.4, -0.03, -54, -2.97, SH, -36, 1);
+  sidewalk.box(-6.4, -0.03, -41.0, -2.97, SH, -36, 1);
   sidewalk.box(-6.4, -0.03, -36, -2.97, heroSidewalkY, 24, 1);
-  sidewalk.box(-6.4, -0.03, 24, -2.97, SH, 54, 1);
+  sidewalk.box(-6.4, -0.03, 24, -2.97, SH, 41.0, 1);
   // Crosswalk flush apron (west & east)
   sidewalk.box(-6.4, -0.03, -2.8, -2.97, SH, 2.8, 1);
-  sidewalk.box(2.97, -0.03, -54, 6.4, SH, -36, 1);
+  sidewalk.box(2.97, -0.03, -41.0, 6.4, SH, -36, 1);
   sidewalk.box(2.97, -0.03, -36, 6.4, heroSidewalkY, 3.6, 1);
   sidewalk.box(2.97, -0.03, -2.8, 6.4, SH, 2.8, 1);
   sidewalk.box(2.97, -0.03, 3.6, 6.4, SH, 3.8, 1);
-  sidewalk.box(2.97, -0.03, 9.6, 6.4, SH, 54, 1);
+  sidewalk.box(2.97, -0.03, 9.6, 6.4, SH, 41.0, 1);
+
+  // North T-Junction & South Avenue flanking sidewalks + granite curbs
+  sidewalk.box(-46.0, -0.03, 49.02, 46.0, SH, 54.0, 1);
+  sidewalk.box(-46.0, -0.03, 38.6, -6.4, SH, 40.78, 1);
+  sidewalk.box(6.4, -0.03, 38.6, 46.0, SH, 40.78, 1);
+  curb.chamferBox(-46.0, -0.03, 48.8, 46.0, SH, 49.02, 0.025);
+  curb.chamferBox(-46.0, -0.03, 40.78, -2.75, SH, 41.0, 0.025);
+  curb.chamferBox(2.75, -0.03, 40.78, 46.0, SH, 41.0, 0.025);
+
+  sidewalk.box(-46.0, -0.03, -54.0, 46.0, SH, -49.02, 1);
+  sidewalk.box(-46.0, -0.03, -40.78, -6.4, SH, -38.6, 1);
+  sidewalk.box(6.4, -0.03, -40.78, 46.0, SH, -38.6, 1);
+  curb.chamferBox(-46.0, -0.03, -49.02, 46.0, SH, -48.8, 0.025);
+  curb.chamferBox(-46.0, -0.03, -41.0, -2.75, SH, -40.78, 0.025);
+  curb.chamferBox(2.75, -0.03, -41.0, 46.0, SH, -40.78, 0.025);
 
   // Dark recessed mortar expansion joint between curb back and interlocking sidewalk pavers
-  seam.box(-2.985, 0.0, -54, -2.96, SH - 0.008, 54, 1);
-  seam.box(2.96, 0.0, -54, 2.985, SH - 0.008, 3.8, 1);
-  seam.box(2.96, 0.0, 9.6, 2.985, SH - 0.008, 54, 1);
+  seam.box(-2.985, 0.0, -41.0, -2.96, SH - 0.008, 41.0, 1);
+  seam.box(2.96, 0.0, -41.0, 2.985, SH - 0.008, 3.8, 1);
+  seam.box(2.96, 0.0, 9.6, 2.985, SH - 0.008, 41.0, 1);
 
   // Chamfered Granite Curbstones with mortar expansion joints
   const layCurbRun = (side: -1 | 1, zStart: number, zEnd: number, yTop: number) => {
@@ -232,15 +262,15 @@ export function buildStreetscape(batch: MaterialBatcher, M: StreetMaterials, pro
     curb.quad([x0, -0.03, zA], [x0, -0.03, zB], [x0, yB, zB], [x0, yA, zA]);
   };
 
-  // West curb (continuous with smooth sloped drop at crosswalk [-2.3, 2.3])
-  layCurbRun(-1, -54, -2.9, SH);
+  // West curb (continuous across [-41.0, +41.0] with smooth sloped drop at central crosswalk [-2.3, 2.3])
+  layCurbRun(-1, -41.0, -2.9, SH);
   curbRamp(-1, -2.9, SH, -2.3, 0.025);
   layCurbRun(-1, -2.3, 2.3, 0.025);
   curbRamp(-1, 2.3, 0.025, 2.9, SH);
-  layCurbRun(-1, 2.9, 54, SH);
+  layCurbRun(-1, 2.9, 41.0, SH);
 
-  // East curb (with crosswalk drop AND smooth sloped apron into East Lantern Alley [3.8, 9.6])
-  layCurbRun(1, -54, -2.9, SH);
+  // East curb (with central crosswalk drop AND smooth sloped apron into East Lantern Alley [3.8, 9.6])
+  layCurbRun(1, -41.0, -2.9, SH);
   curbRamp(1, -2.9, SH, -2.3, 0.025);
   layCurbRun(1, -2.3, 2.3, 0.025);
   curbRamp(1, 2.3, 0.025, 2.9, SH);
@@ -248,7 +278,7 @@ export function buildStreetscape(batch: MaterialBatcher, M: StreetMaterials, pro
   curbRamp(1, 3.6, SH, 4.0, 0.045);
   layCurbRun(1, 4.0, 9.4, 0.045);
   curbRamp(1, 9.4, 0.045, 9.8, SH);
-  layCurbRun(1, 9.8, 54, SH);
+  layCurbRun(1, 9.8, 41.0, SH);
 
   // East lantern alley stone paving + beveled border curbstones along alley edges
   alley.box(2.97, -0.02, 3.8, 28, SH, 9.6, 1);
@@ -258,9 +288,9 @@ export function buildStreetscape(batch: MaterialBatcher, M: StreetMaterials, pro
   curb.chamferBox(2.97, 0, 9.56, 28, SH + 0.018, 9.75, 0.01);
 
   // 5. Yellow tactile paving strips (flush chamfered inset tiles, seated into sidewalk with dark micro-joint!)
-  yellow.chamferBox(-3.62, SH - 0.005, -44, -3.32, SH + 0.007, 44, 0.005);
-  yellow.chamferBox(3.32, SH - 0.005, -44, 3.62, SH + 0.007, 3.4, 0.005);
-  yellow.chamferBox(3.32, SH - 0.005, 10.0, 3.62, SH + 0.007, 44, 0.005);
+  yellow.chamferBox(-3.62, SH - 0.005, -40.6, -3.32, SH + 0.007, 40.6, 0.005);
+  yellow.chamferBox(3.32, SH - 0.005, -40.6, 3.62, SH + 0.007, 3.4, 0.005);
+  yellow.chamferBox(3.32, SH - 0.005, 10.0, 3.62, SH + 0.007, 40.6, 0.005);
   yellow.chamferBox(-3.32, SH - 0.005, -1.5, -2.97, SH + 0.007, 1.5, 0.005);
   yellow.chamferBox(2.97, SH - 0.005, -1.5, 3.32, SH + 0.007, 1.5, 0.005);
 

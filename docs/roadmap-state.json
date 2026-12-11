@@ -1,9 +1,9 @@
 {
   "startedAt": "2026-12-11T12:28:00+08:00",
-  "updatedAt": "2026-12-11T18:20:00+08:00",
+  "updatedAt": "2026-12-11T22:29:00+08:00",
   "supervisorSessionId": "443dde47-8c57-4875-82ac-3092010e0f2d",
-  "currentPhase": 3,
-  "currentMilestone": "M5",
+  "currentPhase": 4,
+  "currentMilestone": "M7",
   "milestones": {
     "M1": {
       "phase": 1,
@@ -126,8 +126,76 @@
         "out/verify/m4_eave_drips_alley.png"
       ]
     },
-    "M5": { "phase": 3, "title": "Skin SSS/Sheen, Motion Matching, Foot-IK & 300+ Hybrid VAT Crowd", "status": "pending" },
-    "M6": { "phase": 3, "title": "4-Wheel Suspension Vehicles, Signalized Traffic Graph & Tire Spray", "status": "pending" },
+    "M5": {
+      "phase": 3,
+      "title": "Skin SSS/Sheen, Motion Matching, Foot-IK & 300+ Hybrid VAT Crowd",
+      "status": "done",
+      "completedAt": "2026-12-11T22:29:00+08:00",
+      "engineCommit": "a528392",
+      "metrics": {
+        "resolution": "1920x1080",
+        "activeCrowdAgents": 348,
+        "tier0NearSkinnedSlots": 42,
+        "tier1PoseBakedBuckets": 24,
+        "hysteresisEnterExitM": [38.0, 43.0],
+        "crowdCpuUpdateMeanMs": 0.803,
+        "crowdCpuUpdateP95Ms": 1.153,
+        "crowdCpuUpdateP99Ms": 1.804,
+        "minStreetInterAgentDistanceM": 0.457,
+        "interAgentOverlaps": 0,
+        "maxFootIkStanceErrorCm": 0.411,
+        "footIkStanceSamplesChecked": 23149,
+        "footIkCurbAndRoadSamplesChecked": 1162,
+        "umbrellasOpenRain045": 210,
+        "umbrellaOutdoorRatioRain045": 0.75,
+        "umbrellasOpenUnderCanopy": 0,
+        "umbrellasOpenRain0": 0,
+        "maxRedSignalCurbWaiters": 43,
+        "maxGreenSignalCrosswalkCrossers": 30,
+        "transformFloatsVerified": 64358,
+        "nanTransforms": 0,
+        "wgslValidationErrors": 0
+      },
+      "verifyShots": [
+        "out/verify/m5_pedestrian_sss_umbrella.png",
+        "out/verify/m5_foot_ik_curb.png",
+        "out/verify/m5_crowd_300_overview.png"
+      ]
+    },
+    "M6": {
+      "phase": 3,
+      "title": "4-Wheel Suspension Vehicles, Signalized Traffic Graph & Tire Spray",
+      "status": "done",
+      "completedAt": "2026-12-11T22:29:00+08:00",
+      "engineCommit": "a528392",
+      "metrics": {
+        "resolution": "1920x1080",
+        "activeVehicles": 10,
+        "metallicSedans": 4,
+        "tokyoTaxis": 4,
+        "commercialDeliveryVans": 2,
+        "signalCycleSec": 32.0,
+        "coupledSimDurationSec": 60.0,
+        "coupledSimTicks": 1800,
+        "vehicleVehicleCollisions": 0,
+        "vehiclePedestrianCollisions": 0,
+        "trafficCpuUpdateMeanMs": 0.059,
+        "maxBrakeNoseDiveDeg": 5.44,
+        "maxAccelSquatDeg": -2.13,
+        "maxCornerBodyRollDeg": 4.62,
+        "peakBrakeLightLevel": 1.0,
+        "maxVehiclesQueuedAtRedWithBrakes": 4,
+        "wheelAngularIntegrationMaxErrorRad": 2.05e-12,
+        "ackermannDifferentialVerified": true,
+        "amberTurnBlinkersVerified": true,
+        "maxSimultaneousWetTireSprayVehicles": 8,
+        "wgslValidationErrors": 0
+      },
+      "verifyShots": [
+        "out/verify/m6_intersection_redlight_crosswalk.png",
+        "out/verify/m6_wet_headlamps_tirespray.png"
+      ]
+    },
     "M7": { "phase": 4, "title": "50+ km2 2D World Partition, Auto-HLOD & Virtual Material Streaming", "status": "pending" },
     "M8": { "phase": 4, "title": "Rapier Physics, Ray-Traced Spatial Audio, AI World Compiler & Final Reel", "status": "pending" }
   }
