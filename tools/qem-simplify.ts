@@ -42,11 +42,23 @@ export interface QemSimplifyOptions {
   maxRmsError?: number;
   /** Maximum 3D collapse displacement allowed across 3-way xatlas UV micro-chart corners (default: 0 = strict). */
   maxMicroChartCollapseDist?: number;
+  /**
+   * Garland–Heckbert 5D/6D UV-attribute quadric weight (`(x, y, z, u*S, v*S)`):
+   * penalizes collapses that shift or skew texture parameterization across window/wall transitions
+   * and folds `uvShiftWorldMeters = uvDelta * chartWorldScale` into `errorMetres` (default: 0).
+   */
+  uvWeight?: number;
+  /** Fallback world-metres per unit UV scale `S` when local triangle UV Jacobian is degenerate. */
+  chartWorldScale?: number;
+  /** Optional hard cap on per-collapse world-equivalent UV displacement `uvDelta * chartWorldScale` (metres). */
+  maxUvShiftMetres?: number;
 }
 
 export interface QemSimplifyResult {
   mesh: QemInputMesh;
   errorMetres: number;
+  geomErrorMetres?: number;
+  uvErrorMetres?: number;
   initialTris: number;
   finalTris: number;
   collapsedEdges: number;
@@ -269,6 +281,53 @@ function evalQuadricSum(
   return val > 0 ? val : 0;
 }
 
+// 6x6 Symmetric Hyperplane Quadric (21 floats per vertex) for 5D (x, y, z, u*S, v*S) UV-Attribute QEM
+function addHyperplaneQuadric6(
+  q: Float64Array,
+  off: number,
+  h0: number,
+  h1: number,
+  h2: number,
+  h3: number,
+  h4: number,
+  h5: number,
+  w: number,
+) {
+  const h = [h0, h1, h2, h3, h4, h5];
+  let idx = off;
+  for (let r = 0; r < 6; r++) {
+    const whr = w * h[r];
+    for (let c = r; c < 6; c++) {
+      q[idx++] += whr * h[c];
+    }
+  }
+}
+
+function evalQuadric6Sum(
+  q: Float64Array,
+  oA: number,
+  oB: number,
+  x0: number,
+  x1: number,
+  x2: number,
+  x3: number,
+  x4: number,
+): number {
+  const X = [x0, x1, x2, x3, x4, 1.0];
+  let sum = 0;
+  let idx = 0;
+  for (let r = 0; r < 6; r++) {
+    const xr = X[r];
+    sum += (q[oA + idx] + q[oB + idx]) * xr * xr;
+    idx++;
+    for (let c = r + 1; c < 6; c++) {
+      sum += 2.0 * (q[oA + idx] + q[oB + idx]) * xr * X[c];
+      idx++;
+    }
+  }
+  return sum > 0 ? sum : 0;
+}
+
 function solveQuadricOptimal(
   q: Float64Array,
   oA: number,
@@ -337,6 +396,10 @@ export function qemSimplifyMesh(
   const lockOpen = opts.lockOpenBoundary ?? true;
   const maxRmsError = opts.maxRmsError ?? Infinity;
   const maxMicroChartDist = opts.maxMicroChartCollapseDist ?? 0;
+  const uvWeight = opts.uvWeight ?? 0;
+  const defaultChartScale =
+    opts.chartWorldScale ?? (uvWeight > 0 ? Math.max(0.5, computeBoundingSphere(inPos)[3] * 2.0) : 1.0);
+  const maxUvShiftMetres = opts.maxUvShiftMetres ?? (Number.isFinite(maxRmsError) ? maxRmsError * 1.45 : Infinity);
   const lockedPosSet = opts.lockedPosKeys;
   const targetTris = Math.max(opts.minTriangles ?? 4, Math.floor(initialTris * Math.max(0.02, Math.min(1, targetRatio))));
 
@@ -394,6 +457,7 @@ export function qemSimplifyMesh(
   const V = topoKeys.length;
   const vPos = new Float64Array(topoPos);
   const quadrics = new Float64Array(V * 10);
+  const uvQuadrics = uvWeight > 0 ? new Float64Array(V * 21) : null;
   const vAreaWeight = new Float64Array(V);
   const locked = new Uint8Array(V);
   const uvSeamVert = new Uint8Array(V);
@@ -428,6 +492,40 @@ export function qemSimplifyMesh(
   // Build vertex -> incident triangle lists & undirected edge table
   const vTris: number[][] = Array.from({ length: V }, () => []);
   const triFaceN = new Float64Array(initialTris * 4); // nx, ny, nz, area
+  // Per-triangle linear UV field: [dux, duy, duz, dud, dvx, dvy, dvz, dvd, scaleMetresPerUv]
+  const triUvGrad = uvWeight > 0 ? new Float64Array(initialTris * 9) : null;
+
+  const computeTriUvField = (t: number) => {
+    if (!triUvGrad) return;
+    const a = triTopo[t * 3], b = triTopo[t * 3 + 1], c = triTopo[t * 3 + 2];
+    const ax = vPos[a * 3], ay = vPos[a * 3 + 1], az = vPos[a * 3 + 2];
+    const e1x = vPos[b * 3] - ax, e1y = vPos[b * 3 + 1] - ay, e1z = vPos[b * 3 + 2] - az;
+    const e2x = vPos[c * 3] - ax, e2y = vPos[c * 3 + 1] - ay, e2z = vPos[c * 3 + 2] - az;
+    const nx = triFaceN[t * 4], ny = triFaceN[t * 4 + 1], nz = triFaceN[t * 4 + 2];
+    const dblA = Math.max(1e-11, triFaceN[t * 4 + 3] * 2.0);
+    const invDblA = 1.0 / dblA;
+    // Dual tangent vectors: g1 = e2 x n, g2 = n x e1 (so g1.e1 = 2A, g1.e2 = 0, g2.e1 = 0, g2.e2 = 2A)
+    const g1x = e2y * nz - e2z * ny, g1y = e2z * nx - e2x * nz, g1z = e2x * ny - e2y * nx;
+    const g2x = ny * e1z - nz * e1y, g2y = nz * e1x - nx * e1z, g2z = nx * e1y - ny * e1x;
+    const u0 = cornerUv[t * 6], v0 = cornerUv[t * 6 + 1];
+    const du1 = cornerUv[t * 6 + 2] - u0, dv1 = cornerUv[t * 6 + 3] - v0;
+    const du2 = cornerUv[t * 6 + 4] - u0, dv2 = cornerUv[t * 6 + 5] - v0;
+    const dux = (du1 * g1x + du2 * g2x) * invDblA;
+    const duy = (du1 * g1y + du2 * g2y) * invDblA;
+    const duz = (du1 * g1z + du2 * g2z) * invDblA;
+    const dud = u0 - (dux * ax + duy * ay + duz * az);
+    const dvx = (dv1 * g1x + dv2 * g2x) * invDblA;
+    const dvy = (dv1 * g1y + dv2 * g2y) * invDblA;
+    const dvz = (dv1 * g1z + dv2 * g2z) * invDblA;
+    const dvd = v0 - (dvx * ax + dvy * ay + dvz * az);
+    const gradSq = dux * dux + duy * duy + duz * duz + dvx * dvx + dvy * dvy + dvz * dvz;
+    const rawScale = gradSq > 1e-10 ? Math.sqrt(2.0 / gradSq) : defaultChartScale;
+    const scaleM = Math.max(defaultChartScale * 0.15, Math.min(defaultChartScale * 3.5, rawScale));
+    const base = t * 9;
+    triUvGrad[base] = dux; triUvGrad[base + 1] = duy; triUvGrad[base + 2] = duz; triUvGrad[base + 3] = dud;
+    triUvGrad[base + 4] = dvx; triUvGrad[base + 5] = dvy; triUvGrad[base + 6] = dvz; triUvGrad[base + 7] = dvd;
+    triUvGrad[base + 8] = scaleM;
+  };
 
   interface EdgeInfo {
     u: number;
@@ -469,6 +567,22 @@ export function qemSimplifyMesh(
     vAreaWeight[a] += area;
     vAreaWeight[b] += area;
     vAreaWeight[c] += area;
+
+    if (uvQuadrics && triUvGrad) {
+      computeTriUvField(t);
+      const base = t * 9;
+      const dux = triUvGrad[base], duy = triUvGrad[base + 1], duz = triUvGrad[base + 2], dud = triUvGrad[base + 3];
+      const dvx = triUvGrad[base + 4], dvy = triUvGrad[base + 5], dvz = triUvGrad[base + 6], dvd = triUvGrad[base + 7];
+      const scaleM = triUvGrad[base + 8];
+      const sRatio = scaleM / defaultChartScale;
+      const wUv = area * uvWeight;
+      for (const vk of [a, b, c]) {
+        if (!uvSeamVert[vk]) {
+          addHyperplaneQuadric6(uvQuadrics, vk * 21, -scaleM * dux, -scaleM * duy, -scaleM * duz, sRatio, 0, -scaleM * dud, wUv);
+          addHyperplaneQuadric6(uvQuadrics, vk * 21, -scaleM * dvx, -scaleM * dvy, -scaleM * dvz, 0, sRatio, -scaleM * dvd, wUv);
+        }
+      }
+    }
 
     const pairs: [number, number][] = [[a, b], [b, c], [c, a]];
     for (const [p, qv] of pairs) {
@@ -558,6 +672,68 @@ export function qemSimplifyMesh(
 
   const optScratch: [number, number, number] = [0, 0, 0];
 
+  // Evaluates 5D/6D UV-attribute quadric cost (or exact per-triangle UV-field displacement on seam vertices)
+  const evalUvCollapsePenalty = (u: number, v: number, tx: number, ty: number, tz: number): number => {
+    if (!uvQuadrics || !triUvGrad || uvWeight <= 0) return 0;
+    const ux = vPos[u * 3], uy = vPos[u * 3 + 1], uz = vPos[u * 3 + 2];
+    const dux = vPos[v * 3] - ux, duy = vPos[v * 3 + 1] - uy, duz = vPos[v * 3 + 2] - uz;
+    const seg2 = dux * dux + duy * duy + duz * duz;
+    const alpha = seg2 > 1e-12 ? Math.max(0, Math.min(1, ((tx - ux) * dux + (ty - uy) * duy + (tz - uz) * duz) / seg2)) : 0;
+
+    if (!uvSeamVert[u] && !uvSeamVert[v]) {
+      const tu = firstUv[u * 2] + (firstUv[v * 2] - firstUv[u * 2]) * alpha;
+      const tv = firstUv[u * 2 + 1] + (firstUv[v * 2 + 1] - firstUv[u * 2 + 1]) * alpha;
+      return evalQuadric6Sum(uvQuadrics, u * 21, v * 21, tx, ty, tz, tu * defaultChartScale, tv * defaultChartScale);
+    }
+
+    // Seam vertex: evaluate exact area-weighted UV-field shift across shared charts
+    let cost = 0;
+    const chartPairs: { uu: number; uv: number; vu: number; vv: number }[] = [];
+    for (const ts of vTris[u]) {
+      if (!triAlive[ts]) continue;
+      let uSlot = -1, vSlot = -1;
+      for (let sk = 0; sk < 3; sk++) {
+        if (triTopo[ts * 3 + sk] === u) uSlot = sk;
+        if (triTopo[ts * 3 + sk] === v) vSlot = sk;
+      }
+      if (uSlot >= 0 && vSlot >= 0) {
+        chartPairs.push({
+          uu: cornerUv[(ts * 3 + uSlot) * 2],
+          uv: cornerUv[(ts * 3 + uSlot) * 2 + 1],
+          vu: cornerUv[(ts * 3 + vSlot) * 2],
+          vv: cornerUv[(ts * 3 + vSlot) * 2 + 1],
+        });
+      }
+    }
+    for (const [vert, isV] of [[u, false], [v, true]] as [number, boolean][]) {
+      for (const t of vTris[vert]) {
+        if (!triAlive[t]) continue;
+        const a = triTopo[t * 3], b = triTopo[t * 3 + 1], c = triTopo[t * 3 + 2];
+        if ((a === u || b === u || c === u) && (a === v || b === v || c === v)) continue;
+        for (let s = 0; s < 3; s++) {
+          if (triTopo[t * 3 + s] !== vert) continue;
+          const cu = cornerUv[(t * 3 + s) * 2], cv = cornerUv[(t * 3 + s) * 2 + 1];
+          let tu = cu, tv = cv;
+          for (const cp of chartPairs) {
+            const ru = isV ? cp.vu : cp.uu;
+            const rv = isV ? cp.vv : cp.uv;
+            if (Math.hypot(cu - ru, cv - rv) <= 2e-3) {
+              tu = cp.uu + (cp.vu - cp.uu) * alpha;
+              tv = cp.uv + (cp.vv - cp.uv) * alpha;
+              break;
+            }
+          }
+          const base = t * 9;
+          const scaleM = triUvGrad[base + 8];
+          const errU = tu - (triUvGrad[base] * tx + triUvGrad[base + 1] * ty + triUvGrad[base + 2] * tz + triUvGrad[base + 3]);
+          const errV = tv - (triUvGrad[base + 4] * tx + triUvGrad[base + 5] * ty + triUvGrad[base + 6] * tz + triUvGrad[base + 7]);
+          cost += uvWeight * triFaceN[t * 4 + 3] * scaleM * scaleM * (errU * errU + errV * errV);
+        }
+      }
+    }
+    return cost;
+  };
+
   const evaluateEdgeCollapse = (ei: number): number => {
     const u = eU[ei], v = eV[ei];
     if (u === v || !vertAlive[u] || !vertAlive[v]) return Infinity;
@@ -567,6 +743,8 @@ export function qemSimplifyMesh(
     const ux = vPos[u * 3], uy = vPos[u * 3 + 1], uz = vPos[u * 3 + 2];
     const vx = vPos[v * 3], vy = vPos[v * 3 + 1], vz = vPos[v * 3 + 2];
     const oU = u * 10, oV = v * 10;
+    const scoreAt = (px: number, py: number, pz: number) =>
+      evalQuadricSum(quadrics, oU, oV, px, py, pz) + evalUvCollapsePenalty(u, v, px, py, pz);
 
     let bestCost = Infinity;
     let tx = ux, ty = uy, tz = uz;
@@ -577,17 +755,17 @@ export function qemSimplifyMesh(
       if (uvSeamVert[u]) return Infinity;
       tx = ux; ty = uy; tz = uz;
       keep = u;
-      bestCost = evalQuadricSum(quadrics, oU, oV, tx, ty, tz);
+      bestCost = scoreAt(tx, ty, tz);
     } else if (locked[v]) {
       // Interior vertex u collapses onto locked boundary vertex v (v stays 100% invariant!)
       if (uvSeamVert[v]) return Infinity;
       tx = vx; ty = vy; tz = vz;
       keep = v;
-      bestCost = evalQuadricSum(quadrics, oU, oV, tx, ty, tz);
+      bestCost = scoreAt(tx, ty, tz);
     } else {
       // Both interior: evaluate endpoints, midpoint, and analytic QEM optimal placement
-      const cU = evalQuadricSum(quadrics, oU, oV, ux, uy, uz);
-      const cV = evalQuadricSum(quadrics, oU, oV, vx, vy, vz);
+      const cU = scoreAt(ux, uy, uz);
+      const cV = scoreAt(vx, vy, vz);
       if (cU <= cV) {
         bestCost = cU; tx = ux; ty = uy; tz = uz; keep = u;
       } else {
@@ -595,7 +773,7 @@ export function qemSimplifyMesh(
       }
       if (!uvSeamVert[u] && !uvSeamVert[v]) {
         const mx = (ux + vx) * 0.5, my = (uy + vy) * 0.5, mz = (uz + vz) * 0.5;
-        const cM = evalQuadricSum(quadrics, oU, oV, mx, my, mz);
+        const cM = scoreAt(mx, my, mz);
         if (cM < bestCost) {
           bestCost = cM; tx = mx; ty = my; tz = mz; keep = u;
         }
@@ -603,7 +781,7 @@ export function qemSimplifyMesh(
           const elen2 = (vx - ux) ** 2 + (vy - uy) ** 2 + (vz - uz) ** 2;
           const distM2 = (optScratch[0] - mx) ** 2 + (optScratch[1] - my) ** 2 + (optScratch[2] - mz) ** 2;
           if (distM2 <= elen2 * 2.25) {
-            const cOpt = evalQuadricSum(quadrics, oU, oV, optScratch[0], optScratch[1], optScratch[2]);
+            const cOpt = scoreAt(optScratch[0], optScratch[1], optScratch[2]);
             if (cOpt < bestCost) {
               bestCost = cOpt;
               tx = optScratch[0]; ty = optScratch[1]; tz = optScratch[2];
@@ -761,6 +939,7 @@ export function qemSimplifyMesh(
   let liveTris = validTris;
   let collapsedEdges = 0;
   let maxGeomErrMetres = 0;
+  let maxUvErrMetres = 0;
 
   // 3. Iterative minimum-quadric-cost edge collapse loop
   while (liveTris > targetTris && heap.size > 0) {
@@ -777,17 +956,26 @@ export function qemSimplifyMesh(
 
     const tx = eTarget[ei * 3], ty = eTarget[ei * 3 + 1], tz = eTarget[ei * 3 + 2];
 
-    // Measure true world-space geometric surface deviation (metres) of this collapse
+    // Measure true world-space geometric + UV-displacement deviation (metres) of this collapse
     const qErr = evalQuadricSum(quadrics, keep * 10, drop * 10, tx, ty, tz);
     const combArea = Math.max(1e-8, vAreaWeight[keep] + vAreaWeight[drop]);
     const quadricRms = Math.sqrt(qErr / combArea);
     if (quadricRms > maxRmsError) continue;
+
+    let uvShiftRms = 0;
+    if (uvWeight > 0) {
+      const uvPenalty = evalUvCollapsePenalty(keep, drop, tx, ty, tz);
+      uvShiftRms = Math.sqrt(Math.max(0, uvPenalty) / Math.max(1e-8, combArea * uvWeight));
+      if (uvShiftRms > maxUvShiftMetres) continue;
+    }
+
     if (!canSafelyCollapse(keep, drop, tx, ty, tz)) continue;
 
     const dispKeep = Math.hypot(tx - vPos[keep * 3], ty - vPos[keep * 3 + 1], tz - vPos[keep * 3 + 2]);
     const dispDrop = Math.hypot(tx - vPos[drop * 3], ty - vPos[drop * 3 + 1], tz - vPos[drop * 3 + 2]);
     const rmsErr = Math.min(Math.max(dispKeep, dispDrop), quadricRms);
     if (rmsErr > maxGeomErrMetres) maxGeomErrMetres = rmsErr;
+    if (uvShiftRms > maxUvErrMetres) maxUvErrMetres = uvShiftRms;
 
     // Interpolation parameter along keep -> drop for smooth interior corner UVs/normals
     const kx = vPos[keep * 3], ky = vPos[keep * 3 + 1], kz = vPos[keep * 3 + 2];
@@ -829,13 +1017,20 @@ export function qemSimplifyMesh(
       }
     }
 
-    // Update kept vertex position (if not locked; if locked, tx===kx bit-for-bit!) & accumulate quadric
+    // Update kept vertex position (if not locked; if locked, tx===kx bit-for-bit!) & accumulate quadrics
     if (!locked[keep]) {
       vPos[keep * 3] = tx;
       vPos[keep * 3 + 1] = ty;
       vPos[keep * 3 + 2] = tz;
+      if (!uvSeamVert[keep] && !uvSeamVert[drop]) {
+        firstUv[keep * 2] = firstUv[keep * 2] + (firstUv[drop * 2] - firstUv[keep * 2]) * lerpT;
+        firstUv[keep * 2 + 1] = firstUv[keep * 2 + 1] + (firstUv[drop * 2 + 1] - firstUv[keep * 2 + 1]) * lerpT;
+      }
     }
     for (let k = 0; k < 10; k++) quadrics[keep * 10 + k] += quadrics[drop * 10 + k];
+    if (uvQuadrics) {
+      for (let k = 0; k < 21; k++) uvQuadrics[keep * 21 + k] += uvQuadrics[drop * 21 + k];
+    }
     vAreaWeight[keep] += vAreaWeight[drop];
     if (uvSeamVert[drop]) uvSeamVert[keep] = 1;
     vertAlive[drop] = 0;
@@ -922,6 +1117,7 @@ export function qemSimplifyMesh(
       triFaceN[t * 4 + 1] = cy / dblA;
       triFaceN[t * 4 + 2] = cz / dblA;
       triFaceN[t * 4 + 3] = dblA * 0.5;
+      computeTriUvField(t);
       survivingTris.push(t);
     }
     vTris[keep] = survivingTris;
@@ -1009,7 +1205,9 @@ export function qemSimplifyMesh(
       uvs: new Float32Array(outU),
       index: new Uint32Array(outI),
     },
-    errorMetres: maxGeomErrMetres,
+    errorMetres: uvWeight > 0 ? Math.max(maxGeomErrMetres, maxUvErrMetres) : maxGeomErrMetres,
+    geomErrorMetres: maxGeomErrMetres,
+    uvErrorMetres: maxUvErrMetres,
     initialTris,
     finalTris: (outI.length / 3) | 0,
     collapsedEdges,
@@ -1052,6 +1250,7 @@ export function partitionIntoMeshlets(
 
   const emitSubset = (subset: number[]) => {
     const remap = new Map<number, number>();
+    const attrWeld = new Map<string, number>();
     const pOut: number[] = [];
     const nOut: number[] = [];
     const uOut: number[] = [];
@@ -1064,19 +1263,23 @@ export function partitionIntoMeshlets(
         const oldV = idx[t * 3 + k];
         let nv = remap.get(oldV);
         if (nv === undefined) {
-          nv = nextV++;
+          const px = pos[oldV * 3], py = pos[oldV * 3 + 1], pz = pos[oldV * 3 + 2];
+          const nx = nrm && nrm.length > oldV * 3 + 2 ? nrm[oldV * 3] : 0;
+          const ny = nrm && nrm.length > oldV * 3 + 2 ? nrm[oldV * 3 + 1] : 1;
+          const nz = nrm && nrm.length > oldV * 3 + 2 ? nrm[oldV * 3 + 2] : 0;
+          const u = uvs && uvs.length > oldV * 2 + 1 ? uvs[oldV * 2] : 0;
+          const v = uvs && uvs.length > oldV * 2 + 1 ? uvs[oldV * 2 + 1] : 0;
+          // Weld exact bit-for-bit (px, py, pz) corners sharing identical normal & UV (eliminates 3x unwelded tri bloat!)
+          const wKey = `${px},${py},${pz}|${Math.round(nx * 4096)},${Math.round(ny * 4096)},${Math.round(nz * 4096)}|${Math.round(u * 32768)},${Math.round(v * 32768)}`;
+          nv = attrWeld.get(wKey);
+          if (nv === undefined) {
+            nv = nextV++;
+            attrWeld.set(wKey, nv);
+            pOut.push(px, py, pz);
+            nOut.push(nx, ny, nz);
+            uOut.push(u, v);
+          }
           remap.set(oldV, nv);
-          pOut.push(pos[oldV * 3], pos[oldV * 3 + 1], pos[oldV * 3 + 2]);
-          if (nrm && nrm.length > oldV * 3 + 2) {
-            nOut.push(nrm[oldV * 3], nrm[oldV * 3 + 1], nrm[oldV * 3 + 2]);
-          } else {
-            nOut.push(0, 1, 0);
-          }
-          if (uvs && uvs.length > oldV * 2 + 1) {
-            uOut.push(uvs[oldV * 2], uvs[oldV * 2 + 1]);
-          } else {
-            uOut.push(0, 0);
-          }
         }
         iOut[s * 3 + k] = nv;
       }
@@ -1373,6 +1576,11 @@ export function buildMeshletQemDag(
         minTriangles: Math.max(8, Math.floor((merged.index.length / 3) * 0.15)),
       });
 
+      // If a group consists almost entirely of disconnected open-boundary quads (< 8% reduction possible),
+      // keep the existing meshlets directly rather than writing 4 redundant duplicate copies across L1..L4!
+      if (simp.finalTris >= simp.initialTris * 0.92) {
+        continue;
+      }
       totalLockedBoundaryEdges += simp.lockedBoundaryEdges;
       if (simp.finalTris < simp.initialTris) anySimplified = true;
 
@@ -1437,14 +1645,20 @@ export function buildMeshletQemDag(
     if (!anySimplified) break;
   }
 
+  const rootNodeIds: number[] = [];
   let rootTriCount = 0;
-  for (const rid of currentLevelIds) rootTriCount += nodes[rid].meshlet.triCount;
+  for (const nd of nodes) {
+    if (nd.parentGroupId === null) {
+      rootNodeIds.push(nd.localId);
+      rootTriCount += nd.meshlet.triCount;
+    }
+  }
 
   return {
     levels: level + 1,
     nodes,
     groups,
-    rootNodeIds: currentLevelIds,
+    rootNodeIds,
     leafTriCount,
     rootTriCount,
     totalVirtualTris,

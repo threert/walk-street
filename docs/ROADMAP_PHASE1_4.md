@@ -9,10 +9,10 @@ This document is the authoritative engineering specification shared between the 
 1. **Workspace & Submodule Hygiene**
    - Work **ONLY** inside `/Users/evan/code/3rt/walk-street` and its submodule `/Users/evan/code/3rt/walk-street/engine`.
    - **NEVER read, modify, or touch `/Users/evan/code/3rt/ThreeRT`** (that checkout belongs to an unrelated active workstream).
-   - Whenever `/Users/evan/code/3rt/walk-street/engine` (`https://github.com/meshy-dev/ThreeRT.git`) is modified:
-     - Work on branch `feat/walkrt-nextgen` inside `/Users/evan/code/3rt/walk-street/engine` (create from current HEAD `36f7ea3` if not yet created, or fast-forward on `feat/walkrt-nextgen`).
+   - Whenever `/Users/evan/code/3rt/walk-street/engine` is modified:
+     - Work on branch `feat/walkrt-nextgen` inside `/Users/evan/code/3rt/walk-street/engine`.
      - Run `cargo test` and `cargo build --release` in `/Users/evan/code/3rt/walk-street/engine/renderer` and ensure 100% pass with zero regressions.
-     - Push `feat/walkrt-nextgen` to `origin` (`meshy-dev/ThreeRT`) **before** committing the updated `engine` gitlink SHA in `/Users/evan/code/3rt/walk-street`, so `git clone --recursive https://github.com/threert/walk-street.git` always resolves cleanly.
+     - Push `feat/walkrt-nextgen` to `doodlewind` (`https://github.com/doodlewind/ThreeRT.git`, configured as remote `doodlewind`) **before** committing the updated `engine` gitlink SHA in `/Users/evan/code/3rt/walk-street`, so `git clone --recursive https://github.com/threert/walk-street.git` always resolves cleanly.
    - Never commit `MESHY_API_KEY` (load from `~/code/.env` only at tool runtime), and keep `out/`, `clusters/`, and `assets/` gitignored.
 
 2. **No Mock Stubs — Real Running Engine & Scene Code Only**

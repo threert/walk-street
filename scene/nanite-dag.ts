@@ -155,6 +155,7 @@ export interface NaniteLightSpec {
 export interface NaniteManifest {
   version: 2 | 1;
   pagesFile: string;
+  compactPages?: boolean;
   qemLevels?: number;
   lockedBoundaryEdges?: number;
   totalClusters: number;
@@ -212,14 +213,52 @@ function decodeUtf8(bytes: Uint8Array): string {
 }
 
 function nodeByteFootprint(node: NaniteClusterNode): number {
-  if (node.kind === "meshlet" || node.kind === "instanced") {
-    // Account for raw vertex/index page + GPU BLAS acceleration structure overhead (~1.35x raw geometry bytes)
+  if (node.kind === "meshlet") {
+    // Unpacked GPU vertex + index + own-BLAS footprint (~1.35x compact page bytes)
+    return Math.ceil(node.byteLength * 1.35);
+  }
+  if (node.kind === "instanced") {
     return Math.ceil(node.byteLength * 1.35);
   }
   if (node.kind === "model") {
-    return node.byteLength ?? node.triCount * 44;
+    // ThreeRT shares ONE single GPU BLAS per unique `.glb` URI across all GLTFModel placements (`scene.rs:1836`);
+    // each active GLTFModel node is a lightweight TLAS transform instance referencing that shared BLAS.
+    return node.byteLength ?? 512;
   }
   return 0;
+}
+
+function decodeGeometryBuffer(
+  buf: ArrayBuffer,
+  vc: number,
+  ic: number,
+  compact: boolean,
+): { pos: Float32Array; nrm: Float32Array; uvs: Float32Array; idx: Uint32Array; byteEnd: number } {
+  if (!compact) {
+    let off = 0;
+    const pos = new Float32Array(buf, off, vc * 3); off += vc * 3 * 4;
+    const nrm = new Float32Array(buf, off, vc * 3); off += vc * 3 * 4;
+    const uvs = new Float32Array(buf, off, vc * 2); off += vc * 2 * 4;
+    const idx = new Uint32Array(buf, off, ic);      off += ic * 4;
+    return { pos, nrm, uvs, idx, byteEnd: off };
+  }
+  let off = 0;
+  const pos = new Float32Array(buf, off, vc * 3); off += vc * 3 * 4;
+  const uvs = new Float32Array(buf, off, vc * 2); off += vc * 2 * 4;
+  const nrmI16Len = (vc * 3 + 1) & ~1;
+  const nrmI16 = new Int16Array(buf, off, vc * 3); off += nrmI16Len * 2;
+  const nrm = new Float32Array(vc * 3);
+  const invSnorm = 1.0 / 32767.0;
+  for (let i = 0; i < vc * 3; i++) nrm[i] = nrmI16[i] * invSnorm;
+  let idx: Uint32Array;
+  if (vc <= 65535) {
+    const idxU16Len = (ic + 1) & ~1;
+    const u16 = new Uint16Array(buf, off, ic); off += idxU16Len * 2;
+    idx = Uint32Array.from(u16);
+  } else {
+    idx = new Uint32Array(buf, off, ic); off += ic * 4;
+  }
+  return { pos, nrm, uvs, idx, byteEnd: off };
 }
 
 interface RuntimeClusterState {
@@ -254,7 +293,6 @@ export class NaniteClusterDAG {
   private readonly lightsRoot: Group;
   private readonly preloadedUris = new Set<string>();
   private readonly sharedGeos: Map<number, { geo: BufferGeometry; refs: number; byteFootprint: number }> = new Map();
-  private readonly freeGeoPool: BufferGeometry[] = [];
 
   private prevCamPos: V3 | null = null;
   private camVel: V3 = [0, 0, 0];
@@ -428,25 +466,23 @@ export class NaniteClusterDAG {
   private materializeCluster(st: RuntimeClusterState): number {
     if (st.resident) return 0;
     const node = st.node;
+    const compact = Boolean(this.manifest.compactPages);
     if (node.kind === "meshlet") {
       const buf = readAsset(this.manifest.pagesFile, node.byteOffset, node.byteLength);
       const vc = node.vertCount;
       const ic = node.triCount * 3;
-      const posBytes = vc * 3 * 4;
-      const nrmBytes = vc * 3 * 4;
-      const uvBytes = vc * 2 * 4;
-      const g = this.freeGeoPool.pop() ?? new BufferGeometry();
-      g.positions = new Float32Array(buf, 0, vc * 3);
-      g.normals = new Float32Array(buf, posBytes, vc * 3);
-      g.uvs = new Float32Array(buf, posBytes + nrmBytes, vc * 2);
-      g.index = new Uint32Array(buf, posBytes + nrmBytes + uvBytes, ic);
-      g.needsUpdate = true;
+      const dec = decodeGeometryBuffer(buf, vc, ic, compact);
+      const g = new BufferGeometry();
+      g.positions = dec.pos;
+      g.normals = dec.nrm;
+      g.uvs = dec.uvs;
+      g.index = dec.idx;
       const mat = this.matLookup[node.matKey];
       if (!mat) throw new Error(`NaniteClusterDAG: unknown material '${node.matKey}'`);
       const mesh = new Mesh(g, mat);
       mesh.name = node.name;
       // Give evictable streamed meshlets their own compact GPU BLAS (`own_blas`) so LRU `remove()` + `geometry.dispose()`
-      // frees GPU BLAS & vertex/index buffers 100% in place without ever rebuilding the scene!
+      // frees GPU BLAS, SceneBinding geometry entry & native `World::drop_geometry` 100% in place!
       if (!st.pinnedRoot) {
         mesh.dynamicGeometry = true;
       }
@@ -476,17 +512,12 @@ export class NaniteClusterDAG {
         let sg = this.sharedGeos.get(node.geomByteOffset);
         if (!sg) {
           const gBuf = readAsset(this.manifest.pagesFile, node.geomByteOffset, node.geomByteLength);
-          let gOff = 0;
-          const pos = new Float32Array(gBuf, gOff, vc * 3); gOff += vc * 3 * 4;
-          const nrm = new Float32Array(gBuf, gOff, vc * 3); gOff += vc * 3 * 4;
-          const uvs = new Float32Array(gBuf, gOff, vc * 2); gOff += vc * 2 * 4;
-          const idx = new Uint32Array(gBuf, gOff, ic);
-          const sharedGeo = this.freeGeoPool.pop() ?? new BufferGeometry();
-          sharedGeo.positions = pos;
-          sharedGeo.normals = nrm;
-          sharedGeo.uvs = uvs;
-          sharedGeo.index = idx;
-          sharedGeo.needsUpdate = true;
+          const dec = decodeGeometryBuffer(gBuf, vc, ic, compact);
+          const sharedGeo = new BufferGeometry();
+          sharedGeo.positions = dec.pos;
+          sharedGeo.normals = dec.nrm;
+          sharedGeo.uvs = dec.uvs;
+          sharedGeo.index = dec.idx;
           const fp = Math.ceil(node.geomByteLength * 1.35);
           sg = { geo: sharedGeo, refs: 0, byteFootprint: fp };
           this.sharedGeos.set(node.geomByteOffset, sg);
@@ -502,20 +533,17 @@ export class NaniteClusterDAG {
         }
       } else {
         const buf = readAsset(this.manifest.pagesFile, node.byteOffset, node.byteLength);
-        let off = 0;
-        const pos = new Float32Array(buf, off, vc * 3); off += vc * 3 * 4;
-        const nrm = new Float32Array(buf, off, vc * 3); off += vc * 3 * 4;
-        const uvs = new Float32Array(buf, off, vc * 2); off += vc * 2 * 4;
-        const idx = new Uint32Array(buf, off, ic);      off += ic * 4;
+        const dec = decodeGeometryBuffer(buf, vc, ic, compact);
+        let off = dec.byteEnd;
         matArr = new Float32Array(buf, off, cnt * 16); off += cnt * 16 * 4;
         if (node.hasColor) {
           colArr = new Float32Array(buf.slice(off, off + cnt * 3 * 4));
         }
         g = new BufferGeometry();
-        g.positions = pos;
-        g.normals = nrm;
-        g.uvs = uvs;
-        g.index = idx;
+        g.positions = dec.pos;
+        g.normals = dec.nrm;
+        g.uvs = dec.uvs;
+        g.index = dec.idx;
       }
 
       const mat = this.matLookup[node.matKey];
@@ -569,11 +597,9 @@ export class NaniteClusterDAG {
     return 0;
   }
 
-  /** Evicts a cold non-cut cluster from scene graph, freeing its GPU BLAS and recycling vertex/index buffer slots in place. */
+  /** Evicts a cold non-cut cluster from scene graph and disposes its BufferGeometry (`World::drop_geometry`). */
   private evictCluster(st: RuntimeClusterState) {
     if (!st.resident || st.pinnedRoot || st.node.kind === "group") return;
-    const emptyF32 = new Float32Array(0);
-    const emptyU32 = new Uint32Array(0);
     if (st.obj) {
       if (st.attached && st.obj.parent) {
         st.obj.parent.remove(st.obj);
@@ -583,13 +609,7 @@ export class NaniteClusterDAG {
         if (sg) {
           sg.refs--;
           if (sg.refs <= 0) {
-            sg.geo.positions = emptyF32;
-            sg.geo.normals = emptyF32;
-            sg.geo.uvs = emptyF32;
-            sg.geo.index = emptyU32;
-            sg.geo.needsUpdate = true;
             sg.geo.dispose();
-            this.freeGeoPool.push(sg.geo);
             this.sharedGeos.delete(st.node.geomByteOffset);
             this.residentBytesCount = Math.max(0, this.residentBytesCount - sg.byteFootprint);
           }
@@ -597,13 +617,7 @@ export class NaniteClusterDAG {
       } else if (st.obj instanceof Mesh || st.obj instanceof InstancedMesh) {
         const g = st.obj.geometry;
         if (g instanceof BufferGeometry) {
-          g.positions = emptyF32;
-          g.normals = emptyF32;
-          g.uvs = emptyF32;
-          g.index = emptyU32;
-          g.needsUpdate = true;
           g.dispose();
-          this.freeGeoPool.push(g);
         }
       }
     }
@@ -690,9 +704,8 @@ export class NaniteClusterDAG {
 
     const budgetBytes = this.maxResidentMB * 1024 * 1024;
     const wantedLeaf = new Set<number>();
-    const nonQemProtected = new Set<number>();
     const protectedIds = new Set<number>();
-    const protectedSharedGeos = new Set<number>();
+    const protectedSharedGeoRefs = new Map<number, number>();
     let protectedBytes = 0;
     let protectedPages = 0;
     const hullSuppressed = new Set<number>();
@@ -717,30 +730,74 @@ export class NaniteClusterDAG {
       if (!st.pinnedRoot) protectedPages++;
       protectedBytes += st.byteFootprint;
       const sg = nodeSharedGeoBytes(st);
-      if (sg.key !== null && !protectedSharedGeos.has(sg.key)) {
-        protectedSharedGeos.add(sg.key);
-        protectedBytes += sg.bytes;
+      if (sg.key !== null) {
+        const prev = protectedSharedGeoRefs.get(sg.key) ?? 0;
+        if (prev === 0) protectedBytes += sg.bytes;
+        protectedSharedGeoRefs.set(sg.key, prev + 1);
       }
     };
 
-    const canProtectNodes = (ids: number[]): boolean => {
+    const unprotectNode = (st: RuntimeClusterState) => {
+      if (st.pinnedRoot || !protectedIds.delete(st.node.id) || st.node.kind === "group") return;
+      protectedPages = Math.max(0, protectedPages - 1);
+      protectedBytes = Math.max(0, protectedBytes - st.byteFootprint);
+      const sg = nodeSharedGeoBytes(st);
+      if (sg.key !== null) {
+        const prev = protectedSharedGeoRefs.get(sg.key) ?? 0;
+        if (prev <= 1) {
+          protectedSharedGeoRefs.delete(sg.key);
+          protectedBytes = Math.max(0, protectedBytes - sg.bytes);
+        } else {
+          protectedSharedGeoRefs.set(sg.key, prev - 1);
+        }
+      }
+    };
+
+    const canSwapNodes = (addIds: number[], releaseIds: number[]): boolean => {
       let dPages = 0;
       let dBytes = 0;
-      let tmpShared: Set<number> | null = null;
-      for (const id of ids) {
-        if (protectedIds.has(id)) continue;
-        const st = this.states.get(id);
+      let sgDelta: Map<number, { delta: number; bytes: number }> | null = null;
+
+      for (const rid of releaseIds) {
+        if (!protectedIds.has(rid)) continue;
+        const st = this.states.get(rid);
+        if (!st || st.pinnedRoot || st.node.kind === "group") continue;
+        dPages--;
+        dBytes -= st.byteFootprint;
+        const sg = nodeSharedGeoBytes(st);
+        if (sg.key !== null) {
+          if (!sgDelta) sgDelta = new Map();
+          const cur = sgDelta.get(sg.key) ?? { delta: 0, bytes: sg.bytes };
+          cur.delta--;
+          sgDelta.set(sg.key, cur);
+        }
+      }
+
+      for (const aid of addIds) {
+        if (protectedIds.has(aid)) continue;
+        const st = this.states.get(aid);
         if (!st || st.node.kind === "group") continue;
         if (!st.pinnedRoot) dPages++;
         dBytes += st.byteFootprint;
         const sg = nodeSharedGeoBytes(st);
-        if (sg.key !== null && !protectedSharedGeos.has(sg.key) && !(tmpShared && tmpShared.has(sg.key))) {
-          if (!tmpShared) tmpShared = new Set<number>();
-          tmpShared.add(sg.key);
-          dBytes += sg.bytes;
+        if (sg.key !== null) {
+          if (!sgDelta) sgDelta = new Map();
+          const cur = sgDelta.get(sg.key) ?? { delta: 0, bytes: sg.bytes };
+          cur.delta++;
+          sgDelta.set(sg.key, cur);
         }
       }
-      if (dPages === 0 && dBytes === 0) return true;
+
+      if (sgDelta) {
+        for (const [key, info] of sgDelta) {
+          const oldRefs = protectedSharedGeoRefs.get(key) ?? 0;
+          const newRefs = oldRefs + info.delta;
+          if (oldRefs === 0 && newRefs > 0) dBytes += info.bytes;
+          else if (oldRefs > 0 && newRefs <= 0) dBytes -= info.bytes;
+        }
+      }
+
+      if (dPages <= 0 && dBytes <= 0) return true;
       return protectedBytes + dBytes <= budgetBytes && protectedPages + dPages <= this.maxResidentPages;
     };
 
@@ -752,195 +809,279 @@ export class NaniteClusterDAG {
       }
     };
 
-    // Pin all permanent safety roots first
-    for (const st of this.states.values()) {
-      if (st.pinnedRoot) protectNode(st);
+    const proxyOwned = new Set<number>();
+    for (const node of this.manifest.nodes) {
+      if (node.kind === "group") {
+        for (const hid of node.hullClusterIds) proxyOwned.add(hid);
+        for (const cid of node.childrenIds) proxyOwned.add(cid);
+      }
     }
 
+    const prevQemRefined = new Set<number>();
+    for (const gst of this.qemGroupsTopDown) {
+      if (gst.refinedActive) prevQemRefined.add(gst.spec.id);
+    }
+    const prevProxyRefined = new Set<number>();
+    for (const node of this.manifest.nodes) {
+      if (node.kind === "group" && this.states.get(node.id)?.refinedActive) prevProxyRefined.add(node.id);
+    }
+
+    interface CutItem {
+      kind: "qem" | "proxy" | "standalone";
+      id: number;
+      px: number;
+    }
+    const heapPush = (heap: CutItem[], item: CutItem) => {
+      let i = heap.length;
+      heap.push(item);
+      while (i > 0) {
+        const p = (i - 1) >> 1;
+        if (heap[p].px >= item.px) break;
+        heap[i] = heap[p];
+        heap[p] = item;
+        i = p;
+      }
+    };
+    const heapPop = (heap: CutItem[]): CutItem | undefined => {
+      const n = heap.length;
+      if (n === 0) return undefined;
+      const top = heap[0];
+      const last = heap.pop()!;
+      if (n > 1) {
+        heap[0] = last;
+        let i = 0;
+        const len = n - 1;
+        while (true) {
+          let best = i;
+          const l = i * 2 + 1;
+          const r = l + 1;
+          if (l < len && heap[l].px > heap[best].px) best = l;
+          if (r < len && heap[r].px > heap[best].px) best = r;
+          if (best === i) break;
+          const tmp = heap[i];
+          heap[i] = heap[best];
+          heap[best] = tmp;
+          i = best;
+        }
+      }
+      return top;
+    };
+
+    let maxErr = 0;
+
     // -------------------------------------------------------------------------
-    // 1. Evaluate Multi-Level Locked-Boundary QEM Meshlet Groups (Top-Down, Highest-Error First)
+    // 1–3. Unified Best-First Global Screen-Error Cut (QEM DAG + Proxy + Standalone)
+    //      Refines highest pixel-error items across the entire world first and releases
+    //      non-pinned intermediate QEM levels as soon as finer children are resident.
     // -------------------------------------------------------------------------
-    const maxLevel = this.qemGroupsTopDown.length > 0 ? this.qemGroupsTopDown[0].spec.level : -1;
-    const resolveQemCut = (collectRequests: boolean) => {
+    const resolveUnifiedCut = (collectRequests: boolean) => {
+      wantedLeaf.clear();
+      hullSuppressed.clear();
       protectedIds.clear();
-      protectedSharedGeos.clear();
+      protectedSharedGeoRefs.clear();
       protectedBytes = 0;
       protectedPages = 0;
+      maxErr = 0;
+
+      for (const gst of this.qemGroupsTopDown) gst.refinedActive = false;
       for (const st of this.states.values()) {
         if (st.pinnedRoot) protectNode(st);
       }
-      for (const wid of wantedLeaf) {
-        const wst = this.states.get(wid);
-        if (wst) protectNode(wst);
-      }
-      for (const nid of nonQemProtected) {
-        const nst = this.states.get(nid);
-        if (nst) protectNode(nst);
-      }
 
-      for (let lv = maxLevel; lv >= 0; lv--) {
-        const levelGroups: { gst: RuntimeQemGroupState; selfPx: number }[] = [];
-        for (const gst of this.qemGroupsTopDown) {
-          if (gst.spec.level !== lv) continue;
-          levelGroups.push({
-            gst,
-            selfPx: evalPx(gst.spec.sphere, gst.spec.errorMetres, projScale),
+      const heap: CutItem[] = [];
+      const pushedQem = new Set<number>();
+
+      const tryPushQemGroup = (gst: RuntimeQemGroupState) => {
+        if (pushedQem.has(gst.spec.id)) return;
+        for (const pid of gst.spec.parentNodeIds) {
+          const pst = this.states.get(pid)!;
+          const pGrpId = (pst.node as NaniteMeshletNode).parentGroupId;
+          if (pGrpId !== null && pGrpId !== undefined) {
+            const pGrp = this.qemGroupById.get(pGrpId);
+            if (pGrp && !pGrp.refinedActive) return;
+          }
+        }
+        pushedQem.add(gst.spec.id);
+        heapPush(heap, {
+          kind: "qem",
+          id: gst.spec.id,
+          px: evalPx(gst.spec.sphere, gst.spec.errorMetres, projScale),
+        });
+      };
+
+      for (const gst of this.qemGroupsTopDown) {
+        tryPushQemGroup(gst);
+      }
+      for (const node of this.manifest.nodes) {
+        if (node.kind === "group") {
+          heapPush(heap, {
+            kind: "proxy",
+            id: node.id,
+            px: evalPx(node.sphere, node.selfError, projScale),
+          });
+        } else if (!proxyOwned.has(node.id) && !this.qemOwnedNodes.has(node.id)) {
+          heapPush(heap, {
+            kind: "standalone",
+            id: node.id,
+            px: evalPx(node.sphere, node.parentError, projScale),
           });
         }
-        levelGroups.sort((a, b) => b.selfPx - a.selfPx);
+      }
 
-        for (const { gst, selfPx } of levelGroups) {
-          const gs = gst.spec;
-          const thresh = gst.refinedActive ? this.pxThreshold * 0.82 : this.pxThreshold;
-          const wantsRefine = selfPx > thresh;
+      while (heap.length > 0) {
+        const item = heapPop(heap)!;
 
-          let parentsOnFrontier = true;
-          for (const pid of gs.parentNodeIds) {
-            const pst = this.states.get(pid)!;
-            const pGrpId = (pst.node as NaniteMeshletNode).parentGroupId;
-            if (pGrpId !== null && pGrpId !== undefined) {
-              const pGrp = this.qemGroupById.get(pGrpId);
-              if (pGrp && !pGrp.refinedActive) {
-                parentsOnFrontier = false;
-                break;
+        if (item.kind === "standalone") {
+          const st = this.states.get(item.id)!;
+          const node = st.node;
+          const thresh = st.visible ? this.pxThreshold * 0.80 : this.pxThreshold;
+          if (node.kind === "model" && item.px > this.pxThreshold * 0.48 && !this.preloadedUris.has(node.uri)) {
+            this.preloadedUris.add(node.uri);
+            preloadModel(node.uri);
+          }
+          if (item.px > thresh && (st.pinnedRoot || canSwapNodes([node.id], []))) {
+            protectNode(st);
+            if (!st.resident) {
+              if (collectRequests) enqueueStream(st, item.px);
+              maxErr = Math.max(maxErr, item.px);
+            } else {
+              wantedLeaf.add(node.id);
+            }
+          } else {
+            maxErr = Math.max(maxErr, item.px);
+          }
+          continue;
+        }
+
+        if (item.kind === "proxy") {
+          const st = this.states.get(item.id)!;
+          const node = st.node as NaniteProxyGroupNode;
+          const thresh = prevProxyRefined.has(node.id) ? this.pxThreshold * 0.80 : this.pxThreshold;
+          if (item.px > thresh && canSwapNodes(node.childrenIds, [])) {
+            let allChildrenResident = true;
+            for (const cid of node.childrenIds) {
+              const cst = this.states.get(cid)!;
+              protectNode(cst);
+              if (cst.node.kind === "model" && !this.preloadedUris.has(cst.node.uri)) {
+                this.preloadedUris.add(cst.node.uri);
+                preloadModel(cst.node.uri);
+              }
+              if (!cst.resident) {
+                allChildrenResident = false;
+                if (collectRequests) enqueueStream(cst, item.px);
               }
             }
-          }
-
-          if (!parentsOnFrontier || !wantsRefine) {
-            gst.refinedActive = false;
-            if (parentsOnFrontier) {
-              for (const pid of gs.parentNodeIds) protectNode(this.states.get(pid)!);
+            if (allChildrenResident) {
+              st.refinedActive = true;
+              for (const hid of node.hullClusterIds) hullSuppressed.add(hid);
+              for (const cid of node.childrenIds) wantedLeaf.add(cid);
+            } else {
+              st.refinedActive = false;
+              for (const hid of node.hullClusterIds) {
+                wantedLeaf.add(hid);
+                protectNode(this.states.get(hid)!);
+              }
+              maxErr = Math.max(maxErr, item.px);
             }
-            continue;
-          }
-
-          let allChildrenResident = true;
-          for (const cid of gs.childNodeIds) {
-            if (!this.states.get(cid)!.resident) {
-              allChildrenResident = false;
-              break;
-            }
-          }
-
-          const neededIds = allChildrenResident ? gs.childNodeIds : [...gs.parentNodeIds, ...gs.childNodeIds];
-          if (!canProtectNodes(neededIds)) {
-            // Budget full: gracefully hold coarser parent level for lower-priority distant groups!
-            gst.refinedActive = false;
-            for (const pid of gs.parentNodeIds) protectNode(this.states.get(pid)!);
-            continue;
-          }
-
-          for (const cid of gs.childNodeIds) {
-            const cst = this.states.get(cid)!;
-            protectNode(cst);
-            if (!cst.resident && collectRequests) {
-              enqueueStream(cst, selfPx * (1 + gs.level * 0.25));
-            }
-          }
-          if (allChildrenResident) {
-            gst.refinedActive = true;
           } else {
-            gst.refinedActive = false;
-            for (const pid of gs.parentNodeIds) protectNode(this.states.get(pid)!);
+            st.refinedActive = false;
+            if (item.px > this.pxThreshold * 0.48) {
+              for (const cid of node.childrenIds) {
+                const cst = this.states.get(cid)!;
+                if (cst.node.kind === "model" && !this.preloadedUris.has(cst.node.uri)) {
+                  this.preloadedUris.add(cst.node.uri);
+                  preloadModel(cst.node.uri);
+                }
+              }
+            }
+            for (const hid of node.hullClusterIds) {
+              wantedLeaf.add(hid);
+              protectNode(this.states.get(hid)!);
+            }
+            maxErr = Math.max(maxErr, item.px);
           }
+          continue;
         }
-      }
-    };
 
-    resolveQemCut(true);
+        // QEM Meshlet / Architectural Cohort Group
+        const gst = this.qemGroupById.get(item.id)!;
+        const gs = gst.spec;
+        const thresh = prevQemRefined.has(gs.id) ? this.pxThreshold * 0.82 : this.pxThreshold;
+        if (item.px <= thresh) {
+          gst.refinedActive = false;
+          for (const pid of gs.parentNodeIds) protectNode(this.states.get(pid)!);
+          maxErr = Math.max(maxErr, item.px);
+          continue;
+        }
 
-    // -------------------------------------------------------------------------
-    // 2. Evaluate Atomic Coarse->Refined Proxy DAG Groups (e.g. Meshy GLB props)
-    // -------------------------------------------------------------------------
-    const proxyOwned = new Set<number>();
-    for (const node of this.manifest.nodes) {
-      if (node.kind !== "group") continue;
-      for (const hid of node.hullClusterIds) proxyOwned.add(hid);
-      for (const cid of node.childrenIds) proxyOwned.add(cid);
-
-      const st = this.states.get(node.id)!;
-      const selfPx = evalPx(node.sphere, node.selfError, projScale);
-      const thresh = st.refinedActive ? this.pxThreshold * 0.80 : this.pxThreshold;
-      const wantsRefine = selfPx > thresh && canProtectNodes(node.childrenIds);
-
-      if (wantsRefine) {
         let allChildrenResident = true;
-        for (const cid of node.childrenIds) {
+        for (const cid of gs.childNodeIds) {
           const cst = this.states.get(cid)!;
-          nonQemProtected.add(cid);
-          protectNode(cst);
           if (cst.node.kind === "model" && !this.preloadedUris.has(cst.node.uri)) {
             this.preloadedUris.add(cst.node.uri);
             preloadModel(cst.node.uri);
           }
-          if (!cst.resident) {
-            allChildrenResident = false;
-            enqueueStream(cst, selfPx);
-          }
+          if (!cst.resident) allChildrenResident = false;
         }
+
         if (allChildrenResident) {
-          st.refinedActive = true;
-          for (const hid of node.hullClusterIds) hullSuppressed.add(hid);
-          for (const cid of node.childrenIds) wantedLeaf.add(cid);
-        } else {
-          st.refinedActive = false;
-          for (const hid of node.hullClusterIds) {
-            wantedLeaf.add(hid);
-            protectNode(this.states.get(hid)!);
-          }
-        }
-      } else {
-        st.refinedActive = false;
-        if (selfPx > this.pxThreshold * 0.48) {
-          for (const cid of node.childrenIds) {
-            const cst = this.states.get(cid)!;
-            if (cst.node.kind === "model" && !this.preloadedUris.has(cst.node.uri)) {
-              this.preloadedUris.add(cst.node.uri);
-              preloadModel(cst.node.uri);
+          const releaseIds = gs.parentNodeIds.filter((pid) => !this.states.get(pid)!.pinnedRoot);
+          if (canSwapNodes(gs.childNodeIds, releaseIds)) {
+            for (const rid of releaseIds) unprotectNode(this.states.get(rid)!);
+            for (const cid of gs.childNodeIds) protectNode(this.states.get(cid)!);
+            gst.refinedActive = true;
+            for (const cid of gs.childNodeIds) {
+              const cNode = this.states.get(cid)!.node as NaniteMeshletNode;
+              if (cNode.childGroupId !== null && cNode.childGroupId !== undefined) {
+                const childGrp = this.qemGroupById.get(cNode.childGroupId);
+                if (childGrp) tryPushQemGroup(childGrp);
+              }
             }
+          } else {
+            gst.refinedActive = false;
+            for (const pid of gs.parentNodeIds) protectNode(this.states.get(pid)!);
+            maxErr = Math.max(maxErr, item.px);
+          }
+        } else {
+          const needed = [...gs.parentNodeIds, ...gs.childNodeIds];
+          if (canSwapNodes(needed, [])) {
+            for (const pid of gs.parentNodeIds) protectNode(this.states.get(pid)!);
+            for (const cid of gs.childNodeIds) {
+              const cst = this.states.get(cid)!;
+              protectNode(cst);
+              if (!cst.resident && collectRequests) {
+                enqueueStream(cst, item.px * (1 + gs.level * 0.25));
+              }
+            }
+            gst.refinedActive = false;
+            maxErr = Math.max(maxErr, item.px);
+          } else {
+            gst.refinedActive = false;
+            for (const pid of gs.parentNodeIds) protectNode(this.states.get(pid)!);
+            maxErr = Math.max(maxErr, item.px);
           }
         }
-        for (const hid of node.hullClusterIds) {
-          wantedLeaf.add(hid);
-          protectNode(this.states.get(hid)!);
+      }
+
+      for (const nid of this.qemOwnedNodes) {
+        const st = this.states.get(nid)!;
+        const nd = st.node as NaniteMeshletNode;
+        const pGrpOk =
+          nd.parentGroupId === null ||
+          nd.parentGroupId === undefined ||
+          Boolean(this.qemGroupById.get(nd.parentGroupId)?.refinedActive);
+        const cGrpOk =
+          nd.childGroupId === null ||
+          nd.childGroupId === undefined ||
+          !this.qemGroupById.get(nd.childGroupId)?.refinedActive;
+        if (pGrpOk && cGrpOk) {
+          wantedLeaf.add(nid);
+          protectNode(st);
         }
       }
-    }
+    };
 
-    // -------------------------------------------------------------------------
-    // 3. Evaluate Standalone Meshlet / Instanced / Model Nodes (Sorted by Screen Error)
-    // -------------------------------------------------------------------------
-    let maxErr = 0;
-    const standaloneCands: { st: RuntimeClusterState; parentPx: number; thresh: number }[] = [];
-    for (const node of this.manifest.nodes) {
-      if (node.kind === "group" || proxyOwned.has(node.id) || this.qemOwnedNodes.has(node.id)) continue;
-      const st = this.states.get(node.id)!;
-      const parentPx = evalPx(node.sphere, node.parentError, projScale);
-      const thresh = st.visible ? this.pxThreshold * 0.80 : this.pxThreshold;
-      standaloneCands.push({ st, parentPx, thresh });
-    }
-    standaloneCands.sort((a, b) => b.parentPx - a.parentPx);
-
-    for (const { st, parentPx, thresh } of standaloneCands) {
-      const node = st.node;
-      if (node.kind === "model" && parentPx > this.pxThreshold * 0.48 && !this.preloadedUris.has(node.uri)) {
-        this.preloadedUris.add(node.uri);
-        preloadModel(node.uri);
-      }
-
-      if (parentPx > thresh && (st.pinnedRoot || canProtectNodes([node.id]))) {
-        nonQemProtected.add(node.id);
-        protectNode(st);
-        if (!st.resident) {
-          enqueueStream(st, parentPx);
-        } else {
-          wantedLeaf.add(node.id);
-        }
-      } else {
-        maxErr = Math.max(maxErr, parentPx);
-      }
-    }
+    resolveUnifiedCut(true);
 
     // -------------------------------------------------------------------------
     // 4. Priority-Queue Out-of-Core Streaming (supports multi-level cascades in flushImmediate!)
@@ -948,7 +1089,6 @@ export class NaniteClusterDAG {
     if (streamQueue.length > 0) {
       let trisAdded = 0;
       let pagesAdded = 0;
-      // Loop allows multi-level top-down QEM cascades to resolve in one pass when pageBudget is generous/Infinity
       for (let pass = 0; pass < 6 && streamQueue.length > 0; pass++) {
         streamQueue.sort((a, b) => b.priorityPx - a.priorityPx);
         const batch = streamQueue.splice(0);
@@ -963,50 +1103,10 @@ export class NaniteClusterDAG {
           trisAdded += this.materializeCluster(item.st);
           pagesAdded++;
           materializedInPass++;
-          protectedIds.add(item.st.node.id);
-          if (!proxyOwned.has(item.st.node.id) && !this.qemOwnedNodes.has(item.st.node.id)) {
-            wantedLeaf.add(item.st.node.id);
-          }
         }
 
         if (materializedInPass === 0) break;
-        // Re-evaluate QEM top-down cut: newly materialized L3/L2 parents may immediately unlock L2/L1/L0 requests!
-        resolveQemCut(pagesAdded < pageBudget);
-      }
-
-      // Re-check proxy groups whose final child just arrived
-      for (const node of this.manifest.nodes) {
-        if (node.kind !== "group") continue;
-        const st = this.states.get(node.id)!;
-        const selfPx = evalPx(node.sphere, node.selfError, projScale);
-        if (selfPx > (st.refinedActive ? this.pxThreshold * 0.80 : this.pxThreshold)) {
-          if (node.childrenIds.every((cid) => this.states.get(cid)!.resident)) {
-            st.refinedActive = true;
-            for (const hid of node.hullClusterIds) {
-              wantedLeaf.delete(hid);
-              hullSuppressed.add(hid);
-            }
-            for (const cid of node.childrenIds) wantedLeaf.add(cid);
-          }
-        }
-      }
-    }
-
-    // Collect final active QEM cut nodes from inductive group states
-    for (const nid of this.qemOwnedNodes) {
-      const st = this.states.get(nid)!;
-      const nd = st.node as NaniteMeshletNode;
-      const pGrpOk = nd.parentGroupId === null || nd.parentGroupId === undefined || Boolean(this.qemGroupById.get(nd.parentGroupId)?.refinedActive);
-      const cGrpOk = nd.childGroupId === null || nd.childGroupId === undefined || !this.qemGroupById.get(nd.childGroupId)?.refinedActive;
-      if (pGrpOk && cGrpOk) {
-        wantedLeaf.add(nid);
-        protectedIds.add(nid);
-      } else if (!pGrpOk && (nd.parentGroupId !== null && nd.parentGroupId !== undefined)) {
-        const pGrp = this.qemGroupById.get(nd.parentGroupId);
-        if (pGrp) {
-          const px = evalPx(pGrp.spec.sphere, pGrp.spec.errorMetres, projScale);
-          if (px <= this.pxThreshold) maxErr = Math.max(maxErr, px);
-        }
+        resolveUnifiedCut(pagesAdded < pageBudget);
       }
     }
 

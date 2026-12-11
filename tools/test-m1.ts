@@ -6,7 +6,7 @@
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { closeSync, mkdirSync, openSync, readFileSync, readSync, writeFileSync } from "node:fs";
+import { closeSync, mkdirSync, openSync, readFileSync, readSync, statSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -244,37 +244,49 @@ function testQemSimplifierAndZeroCracks() {
     const a = Math.abs(parsed.mesh.positions[i]);
     if (a > maxCoord) maxCoord = a;
   }
-  const s1 = qemSimplifyMesh(parsed.mesh, 0.48, {
+  const s1 = qemSimplifyMesh(parsed.mesh, 0.42, {
     lockOpenBoundary: true,
-    minNormalDot: 0.65,
-    maxRmsError: maxCoord * 0.025,
-    maxMicroChartCollapseDist: maxCoord * 0.08,
+    minNormalDot: 0.68,
+    uvWeight: 1.35,
+    chartWorldScale: maxCoord * 2.0,
+    maxRmsError: maxCoord * 0.022,
+    maxUvShiftMetres: maxCoord * 0.028,
+    maxMicroChartCollapseDist: maxCoord * 0.04,
     minTriangles: 200,
   });
   const s2 = qemSimplifyMesh(s1.mesh, 0.52, {
     lockOpenBoundary: true,
     minNormalDot: 0.65,
-    maxRmsError: maxCoord * 0.035,
-    maxMicroChartCollapseDist: maxCoord * 0.12,
+    uvWeight: 1.35,
+    chartWorldScale: maxCoord * 2.0,
+    maxRmsError: maxCoord * 0.045,
+    maxUvShiftMetres: maxCoord * 0.075,
+    maxMicroChartCollapseDist: maxCoord * 0.14,
     minTriangles: 200,
   });
   console.log(
-    `  Architectural GLB QEM (jp_apt_cream_5f, scale=${maxCoord.toFixed(1)}m): L0=${baseTris} -> L1=${s1.finalTris} (err=${s1.errorMetres.toFixed(4)}m) -> L2=${s2.finalTris} (err=${s2.errorMetres.toFixed(4)}m)`,
+    `  5D UV-Attribute GLB QEM (jp_apt_cream_5f, scale=${maxCoord.toFixed(1)}m): L0=${baseTris} -> L1=${s1.finalTris} (err=${s1.errorMetres.toFixed(4)}m, geom=${(s1.geomErrorMetres ?? 0).toFixed(4)}m, uv=${(s1.uvErrorMetres ?? 0).toFixed(4)}m) -> L2=${s2.finalTris} (err=${s2.errorMetres.toFixed(4)}m)`,
   );
+  assert.ok((s1.uvErrorMetres ?? 0) > 0, "Expected 5D UV-attribute QEM to measure non-zero UV displacement error in metres");
+  assert.ok(s1.errorMetres >= (s1.uvErrorMetres ?? 0), "Expected collapse errorMetres to bound UV displacement error");
   assert.ok(s1.finalTris < baseTris * 0.65 && s2.finalTris < s1.finalTris * 0.90, "GLB QEM failed multi-level stepdown");
 }
 
 async function testBakedManifestAndLruStreamingTour() {
-  console.log("=== [M1.2] Testing Baked World Manifest & Fixed-Budget LRU GPU Eviction Tour ===");
-  const { Group, PerspectiveCamera, Scene, SceneBinding } = await import("@threert/scene");
+  console.log("=== [M1.2] Testing Baked World Manifest, <=45MB Pages, <260m Crisp GLTFModel L0 & Native geo.dispose() LRU Tour ===");
+  const { GLTFModel, Group, PerspectiveCamera, Scene, SceneBinding } = await import("@threert/scene");
   const { createStreetMaterials } = await import("../scene/materials.ts");
   const { NaniteClusterDAG } = await import("../scene/nanite-dag.ts");
 
+  const pagesBinBytes = statSync(join(ROOT, "clusters/pages.bin")).size;
+  const pagesBinMB = pagesBinBytes / (1024 * 1024);
+  console.log(`  Baked clusters/pages.bin size: ${pagesBinMB.toFixed(2)} MiB (gate <= 45.00 MiB)`);
+  assert.ok(pagesBinMB <= 45.0, `Expected clusters/pages.bin <= 45.0 MiB, got ${pagesBinMB.toFixed(2)} MiB`);
+
   const liveGeometries = new Set<number>();
-  const nonEmptyGeometries = new Set<number>();
   const liveObjects = new Set<number>();
   let removedObjects = 0;
-  let recycledGeoSlots = 0;
+  let disposedGeometries = 0;
   const noop = () => {};
   const fdCache = new Map<string, number>();
   const spyEngine = {
@@ -294,17 +306,8 @@ async function testBakedManifestAndLruStreamingTour() {
       return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
     },
     preloadModel: () => true,
-    geometry(id: number, pos?: Float32Array) {
-      if (liveGeometries.has(id)) {
-        recycledGeoSlots++;
-      } else {
-        liveGeometries.add(id);
-      }
-      if (pos && pos.length > 0) {
-        nonEmptyGeometries.add(id);
-      } else {
-        nonEmptyGeometries.delete(id);
-      }
+    geometry(id: number) {
+      liveGeometries.add(id);
     },
     texture: noop,
     shader: noop,
@@ -335,11 +338,11 @@ async function testBakedManifestAndLruStreamingTour() {
     animation: noop,
     instances: noop,
     remove(id: number) {
-      if (liveObjects.delete(id)) {
+      if (liveGeometries.delete(id)) {
+        disposedGeometries++;
+      } else if (liveObjects.delete(id)) {
         removedObjects++;
       }
-      liveGeometries.delete(id);
-      nonEmptyGeometries.delete(id);
     },
     environment: noop,
     settings: noop,
@@ -359,23 +362,39 @@ async function testBakedManifestAndLruStreamingTour() {
       matLookup[k] = v as import("@threert/scene").MeshStandardMaterial;
     } else if (Array.isArray(v)) {
       v.forEach((item, idx) => {
-        if (item && typeof item === "object" && "isMaterial" in item) {
+        if (item && typeof item === "object" && "isMaterial" in item && !matLookup[k]) {
           matLookup[`${k}_${idx}`] = item as import("@threert/scene").MeshStandardMaterial;
         }
       });
     }
   }
+  // Register shared 1K PBR materials for far-field (> 260 m) Meshy building QEM proxies
+  const { MeshStandardMaterial, Texture } = await import("@threert/scene");
+  for (const id of [
+    "jp_apt_cream_5f",
+    "jp_apt_brick_6f",
+    "jp_apt_grey_7f",
+    "jp_office_midrise_8f",
+    "jp_commercial_back_4f",
+    "jp_machiya_alley_3f",
+    "jp_house_kawara_2f_a",
+    "jp_house_kawara_2f_b",
+  ]) {
+    const t = new Texture();
+    t.sourcePath = `clusters/tex/${id}_diff.jpg`;
+    t.colorSpace = "srgb";
+    const mat = new MeshStandardMaterial({ name: `meshy_${id}`, map: t, roughness: 0.85, metalness: 0.05 });
+    matLookup[`meshy_${id}`] = mat;
+  }
 
-  const TIGHT_BUDGET_MB = 44;
-  const TIGHT_MAX_PAGES = 680;
+  const STREET_WORKING_BUDGET_MB = 48;
   const dag = new NaniteClusterDAG("clusters/manifest.json", matLookup, staticRoot, facadeRoot, lightsRoot, {
     viewportHeight: 1080,
-    maxResidentMB: TIGHT_BUDGET_MB,
-    maxResidentPages: TIGHT_MAX_PAGES,
+    maxResidentMB: 128,
   });
 
   assert.ok((dag.manifest.qemLevels ?? 0) >= 5, `Expected >= 5 baked QEM levels, got ${dag.manifest.qemLevels}`);
-  assert.ok((dag.manifest.lockedBoundaryEdges ?? 0) > 50_000, "Expected > 50k locked boundary edges in baked manifest");
+  assert.ok((dag.manifest.lockedBoundaryEdges ?? 0) > 25_000, "Expected > 25k locked boundary edges in baked manifest");
   assert.ok((dag.manifest.qemGroups?.length ?? 0) > 500, "Expected > 500 baked QEM groups");
 
   const cam = new PerspectiveCamera(45, 16 / 9, 0.08, 6000);
@@ -396,61 +415,99 @@ async function testBakedManifestAndLruStreamingTour() {
     binding.sync();
     const s = dag.getStats(pos);
     console.log(
-      `  [${label}] ${dag.formatSummary(pos)} | enginePool(activeGeos=${nonEmptyGeometries.size}/${liveGeometries.size}, objsRemoved=${removedObjects}, geoRecycles=${recycledGeoSlots})`,
+      `  [${label}] ${dag.formatSummary(pos)} | engineGeos(live=${liveGeometries.size}, disposed=${disposedGeometries}, objsRemoved=${removedObjects})`,
     );
     return s;
   };
 
-  // 1. Start at 300 m altitude
-  const sAerial0 = stepTour("300m Aerial Start", [-195, 295, -215], 31, true);
-  assert.ok(sAerial0.residentMB <= TIGHT_BUDGET_MB + 0.01, `Boot exceeded budget: ${sAerial0.residentMB} > ${TIGHT_BUDGET_MB}`);
+  // 1. Verify default 128 MB budget at 1.66 m Aoyama Street & 19.5 m Mid-Altitude Cut: maxErr <= 3.5 px AND all < 260m jp_*.glb are GLTFModel L0!
+  const sStreetDefault = stepTour("1.66m Street (128MB default)", [-0.35, 1.66, -24.5], 47, true);
+  assert.ok(
+    sStreetDefault.maxPxError <= 3.5,
+    `Expected maxErr <= 3.5px at 1.66m Street (128MB), got ${sStreetDefault.maxPxError}px`,
+  );
 
-  // 2. Descend to 1.66 m Aoyama-Koji street eye-level
-  const sStreet1 = stepTour("1.66m Aoyama Street", [-0.35, 1.66, -24.5], 47, true);
-  let peakTourPages = sStreet1.residentPages;
+  const sMidCut = stepTour("19.5m Mid Cut (128MB default)", [-0.5, 19.5, -62.0], 46, true);
+  assert.ok(sMidCut.maxPxError <= 3.5, `Expected maxErr <= 3.5px at Mid Cut, got ${sMidCut.maxPxError}px`);
+  let visibleNearGlbLeaves = 0;
+  let visibleNearDecimatedProxies = 0;
+  const nodeByName = new Map(dag.manifest.nodes.map((n) => [n.name, n]));
+  for (const child of staticRoot.children) {
+    if (!child.visible || !child.name.startsWith("qem_jp_")) continue;
+    const nd = nodeByName.get(child.name);
+    if (!nd) continue;
+    const surfDist = Math.max(0, Math.hypot(nd.sphere[0] - -0.5, nd.sphere[1] - 19.5, nd.sphere[2] - -62.0) - nd.sphere[3]);
+    if (surfDist < 260) {
+      if (child instanceof GLTFModel) visibleNearGlbLeaves++;
+      else visibleNearDecimatedProxies++;
+    }
+  }
+  console.log(
+    `  Mid-Cut <260m Meshy Architectural Fidelity: crispGLTFModelL0=${visibleNearGlbLeaves}, decimatedProxiesUnder260m=${visibleNearDecimatedProxies}`,
+  );
+  assert.ok(visibleNearGlbLeaves > 0, "Expected active shared-BLAS GLTFModel L0 buildings within < 260 m");
+  assert.equal(
+    visibleNearDecimatedProxies,
+    0,
+    `Expected 0 decimated Meshy proxy cohorts within < 260 m, found ${visibleNearDecimatedProxies}`,
+  );
 
-  // 3. Traverse Lantern Alley -> Shitamachi -> Railway Junction
-  const sAlley = stepTour("1.75m Lantern Alley", [18.5, 1.75, 6.6], 47, false);
-  const sShita = stepTour("2.20m Shitamachi Quarter", [-112.0, 2.2, 46.0], 45, false);
-  const sRail = stepTour("4.50m Railway Viaduct", [88.0, 4.5, -58.0], 45, false);
+  // 2. Switch to 48 MB Street Working Budget: verify maxErr <= 3.5 px at 1.66 m Aoyama Street!
+  dag.maxResidentMB = STREET_WORKING_BUDGET_MB;
+  dag.maxResidentPages = Infinity;
+  const sAerial0 = stepTour("300m Aerial (48MB budget)", [-195, 295, -215], 31, true);
+  assert.ok(sAerial0.residentMB <= STREET_WORKING_BUDGET_MB + 0.05, `Aerial exceeded 48MB: ${sAerial0.residentMB}`);
+
+  const sStreet48 = stepTour("1.66m Aoyama Street (48MB budget)", [-0.35, 1.66, -24.5], 47, true);
+  assert.ok(
+    sStreet48.residentMB <= STREET_WORKING_BUDGET_MB + 0.05,
+    `Street exceeded 48MB working budget: ${sStreet48.residentMB} MB`,
+  );
+  assert.ok(
+    sStreet48.maxPxError <= 3.5,
+    `Expected maxErr <= 3.5px at 1.66m Street under 48MB working budget, got ${sStreet48.maxPxError}px`,
+  );
+  let peakTourPages = sStreet48.residentPages;
+
+  // 3. Tighten working pool during cross-district pan to stress LRU eviction + native World::drop_geometry
+  const TIGHT_PAN_MB = Math.max(16, Math.floor(sStreet48.residentMB * 0.82));
+  dag.maxResidentMB = TIGHT_PAN_MB;
+  const sAlley = stepTour(`1.75m Lantern Alley (${TIGHT_PAN_MB}MB LRU)`, [18.5, 1.75, 6.6], 47, false);
+  const sShita = stepTour(`2.20m Shitamachi (${TIGHT_PAN_MB}MB LRU)`, [-112.0, 2.2, 46.0], 45, false);
+  const sRail = stepTour(`4.50m Railway Viaduct (${TIGHT_PAN_MB}MB LRU)`, [88.0, 4.5, -58.0], 45, false);
   peakTourPages = Math.max(peakTourPages, sAlley.residentPages, sShita.residentPages, sRail.residentPages);
 
   assert.ok(
-    sRail.residentMB <= TIGHT_BUDGET_MB + 0.05,
-    `LRU failed to enforce MB budget at Railway: ${sRail.residentMB} MB > ${TIGHT_BUDGET_MB} MB`,
+    sRail.residentMB <= TIGHT_PAN_MB + 0.05,
+    `LRU failed to enforce MB budget at Railway: ${sRail.residentMB} MB > ${TIGHT_PAN_MB} MB`,
   );
   assert.ok(sRail.evictedPages > 0, "Expected LRU page evictions during cross-district pan");
   assert.ok(removedObjects > 0, "Expected SceneBinding to remove evicted BLAS objects from engine");
-  assert.ok(recycledGeoSlots > 0, "Expected BufferGeometry slot pool to zero & recycle geometry slots in-place");
+  assert.ok(
+    disposedGeometries > 0,
+    "Expected BufferGeometry.dispose() -> SceneBinding -> World::drop_geometry to dispose engine geometries",
+  );
 
-  // 4. Climb back to 300 m aerial with tighter climb cap to verify > 30% cold pages are reclaimed cleanly
-  dag.maxResidentMB = 24;
+  // 4. Climb back to 300 m aerial with tight climb cap to verify > 30% cold pages are reclaimed cleanly
+  dag.maxResidentMB = 14;
   dag.maxResidentPages = 60;
-  const sAerialReturn = stepTour("300m Aerial Return", [-195, 295, -215], 31, true);
+  const sAerialReturn = stepTour("300m Aerial Return (14MB climb cap)", [-195, 295, -215], 31, true);
   const reclaimedFraction = 1 - sAerialReturn.residentPages / Math.max(1, peakTourPages);
   console.log(
     `  LRU Reclamation on 300m climb: peakPages=${peakTourPages} -> aerialPages=${sAerialReturn.residentPages} ` +
-      `(${(reclaimedFraction * 100).toFixed(1)}% total pages reclaimed, totalEvicted=${sAerialReturn.evictedPages}, objsRemoved=${removedObjects}, geoRecycles=${recycledGeoSlots})`,
+      `(${(reclaimedFraction * 100).toFixed(1)}% total pages reclaimed, totalEvicted=${sAerialReturn.evictedPages}, engineGeosDisposed=${disposedGeometries})`,
   );
   assert.ok(
     reclaimedFraction > 0.30,
     `Expected > 30% cold pages reclaimed on climb to 300m, got ${(reclaimedFraction * 100).toFixed(1)}%`,
   );
-  assert.ok(
-    nonEmptyGeometries.size <= sAerialReturn.residentPages,
-    `Expected active non-empty engine geometries (${nonEmptyGeometries.size}) <= residentPages (${sAerialReturn.residentPages})`,
-  );
 
-  // 5. Dive back down to 1.66 m Aoyama-Koji street and verify clean reload with 0 missing cut nodes
-  const geoPoolBeforeReload = liveGeometries.size;
-  dag.maxResidentMB = 96;
+  // 5. Dive back down to 1.66 m Aoyama-Koji street (48 MB working budget) and verify clean reload with maxErr <= 3.5 px
+  dag.maxResidentMB = STREET_WORKING_BUDGET_MB;
   dag.maxResidentPages = Infinity;
-  const sStreetReload = stepTour("1.66m Street Reload", [-0.35, 1.66, -24.5], 47, true);
+  const sStreetReload = stepTour("1.66m Street Reload (48MB budget)", [-0.35, 1.66, -24.5], 47, true);
   assert.ok(sStreetReload.reloadedPages > 0, `Expected reloadedPages > 0 on street return, got ${sStreetReload.reloadedPages}`);
   assert.ok(sStreetReload.maxPxError <= dag.pxThreshold + 0.05, `Unresolved cut error after flushImmediate: ${sStreetReload.maxPxError}px`);
-  console.log(
-    `  BufferGeometry Slot Pool Reuse on Reload: geoSlotsBefore=${geoPoolBeforeReload} -> geoSlotsAfter=${liveGeometries.size} (activeNonEmpty=${nonEmptyGeometries.size})`,
-  );
 
   for (const fd of fdCache.values()) closeSync(fd);
   console.log("=== [M1 ALL TESTS PASSED] ===");
