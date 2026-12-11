@@ -1,9 +1,9 @@
 {
   "startedAt": "2026-12-11T12:28:00+08:00",
-  "updatedAt": "2026-12-11T14:38:00+08:00",
+  "updatedAt": "2026-12-11T18:20:00+08:00",
   "supervisorSessionId": "443dde47-8c57-4875-82ac-3092010e0f2d",
-  "currentPhase": 2,
-  "currentMilestone": "M3",
+  "currentPhase": 3,
+  "currentMilestone": "M5",
   "milestones": {
     "M1": {
       "phase": 1,
@@ -12,17 +12,17 @@
       "completedAt": "2026-12-11T14:38:00+08:00",
       "metrics": {
         "qemLevels": 5,
-        "totalClusters": 3162,
+        "totalClusters": 3119,
         "lockedBoundaryEdges": 36288,
         "virtualTris": 20253978,
-        "pagesBinMB": 33.93,
+        "pagesBinMB": 33.64,
         "street48MBBudgetMaxErrPx": 1.01,
         "midCutMaxErrPx": 0.85,
         "aerialMaxErrPx": 0.83,
         "crispGLTFModelL0Under260m": 285,
         "decimatedProxiesUnder260m": 0,
-        "coldClimbReclaimedPct": 67.6,
-        "nativeEngineGeosDisposed": 1292,
+        "coldClimbReclaimedPct": 67.1,
+        "nativeEngineGeosDisposed": 1189,
         "boundaryCracksAcross12MultiLevelCuts": 0
       },
       "verifyShots": [
@@ -55,8 +55,77 @@
         "out/verify/m2_street_night.png"
       ]
     },
-    "M3": { "phase": 2, "title": "1-2 spp RT Variance Compression & Specular/Reactive Reconstruction", "status": "in_progress" },
-    "M4": { "phase": 2, "title": "3D Volumetric Clouds, Cloud Shadows & Rain Ripples/Drips", "status": "pending" },
+    "M3": {
+      "phase": 2,
+      "title": "1-2 spp RT Variance Compression & Specular/Reactive Reconstruction",
+      "status": "done",
+      "completedAt": "2026-12-11T18:20:00+08:00",
+      "engineCommit": "a528392",
+      "metrics": {
+        "resolution": "1920x1080",
+        "fps1080p1spp": 2.52,
+        "frameMs1080p1spp": 396.95,
+        "traceMs1080p1spp": 353.20,
+        "baselineFrameMs1080p1spp": 465.92,
+        "psnrRaw1sppNightDb": 23.49,
+        "psnr1sppReconstructedDb": 29.25,
+        "psnrGainNightDb": 5.76,
+        "varianceReductionPct": 73.5,
+        "ssimNight": 0.9166,
+        "wetRoadPsnrDb": 29.46,
+        "luminanceDriftNightPct": 1.70,
+        "fps1080p1sppGoldenFoliage": 2.47,
+        "frameMs1080p1sppGoldenFoliage": 404.83,
+        "baselineFrameMs1080p1sppGoldenFoliage": 452.79,
+        "psnrRaw1sppGoldenDb": 20.28,
+        "psnr1sppReconstructedGoldenDb": 32.85,
+        "psnrGainGoldenDb": 12.57,
+        "varianceReductionGoldenPct": 94.5,
+        "ssimGolden": 0.9402,
+        "luminanceDriftGoldenPct": 2.00,
+        "nanPixels": 0
+      },
+      "verifyShots": [
+        "out/verify/m3_1spp_reconstructed_night.png",
+        "out/verify/m3_reference_64spp_night.png",
+        "out/verify/m3_foliage_golden.png"
+      ]
+    },
+    "M4": {
+      "phase": 2,
+      "title": "3D Volumetric Clouds, Cloud Shadows & Rain Ripples/Drips",
+      "status": "done",
+      "completedAt": "2026-12-11T18:20:00+08:00",
+      "engineCommit": "a528392",
+      "metrics": {
+        "resolution": "1920x1080",
+        "cloudAltitudeSlabM": [1350, 2700],
+        "cloudCoverGolden": 0.42,
+        "cloudCoverDay": 0.34,
+        "cloudCoverDusk": 0.52,
+        "cloudCoverNight": 0.78,
+        "skyCloudVsClearMeanDeltaE": 24.11,
+        "cloudShadowedTileRatioP10": 0.279,
+        "cloudSunlitTileRatioP90": 0.863,
+        "cloudShadowContrastRatio": 3.09,
+        "cloudDriftCityMeanDeltaE": 10.83,
+        "puddleFlatMirrorPsnrDb": 32.55,
+        "puddleFlatMirrorMeanDeltaE": 1.68,
+        "puddleRippleVsFlatMeanDeltaE": 3.52,
+        "puddleRippleVsFlatP95DeltaE": 15.56,
+        "puddleRippleExpansionMeanDeltaE": 3.59,
+        "activeEaveDripEmitters": 16,
+        "totalEaveDripEdgeMetres": 191.8,
+        "totalWeatherParticles": 5600,
+        "alleyWindAndDripMotionMeanDeltaE": 1.00,
+        "wgslValidationErrors": 0
+      },
+      "verifyShots": [
+        "out/verify/m4_volumetric_clouds_skyline.png",
+        "out/verify/m4_puddle_ripples_closeup.png",
+        "out/verify/m4_eave_drips_alley.png"
+      ]
+    },
     "M5": { "phase": 3, "title": "Skin SSS/Sheen, Motion Matching, Foot-IK & 300+ Hybrid VAT Crowd", "status": "pending" },
     "M6": { "phase": 3, "title": "4-Wheel Suspension Vehicles, Signalized Traffic Graph & Tire Spray", "status": "pending" },
     "M7": { "phase": 4, "title": "50+ km2 2D World Partition, Auto-HLOD & Virtual Material Streaming", "status": "pending" },

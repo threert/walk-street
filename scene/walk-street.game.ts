@@ -39,6 +39,7 @@ import { LivingTokyoSystem, sampleExpresswayCurves } from "./living.ts";
 import { createStreetMaterials, type StreetMaterials } from "./materials.ts";
 import { NaniteClusterDAG } from "./nanite-dag.ts";
 import { RailwayTrainSystem } from "./railway.ts";
+import { EaveDripSystem, WindField } from "./weather-physics.ts";
 
 type Mood = "golden" | "day" | "dusk" | "night";
 
@@ -49,6 +50,9 @@ interface MoodPreset {
   sunColor: number;
   ev: number;
   mieScale: number;
+  cloudCover: number;
+  cloudSilver: number;
+  cloudNightGlow: number;
   wetTarget: number;
   rainTarget: number;
   fogDensity: number;
@@ -74,6 +78,9 @@ const MOODS: Record<Mood, MoodPreset> = {
     sunColor: 0xffe5c2,
     ev: 10.95,
     mieScale: 3.4,
+    cloudCover: 0.42,
+    cloudSilver: 1.45,
+    cloudNightGlow: 0.0,
     wetTarget: 0.08,
     rainTarget: 0.0,
     fogDensity: 0.00044,
@@ -97,6 +104,9 @@ const MOODS: Record<Mood, MoodPreset> = {
     sunColor: 0xffefd9,
     ev: 11.75,
     mieScale: 2.5,
+    cloudCover: 0.34,
+    cloudSilver: 1.15,
+    cloudNightGlow: 0.0,
     wetTarget: 0.0,
     rainTarget: 0.0,
     fogDensity: 0.00024,
@@ -120,6 +130,9 @@ const MOODS: Record<Mood, MoodPreset> = {
     sunColor: 0xffad78,
     ev: 6.85,
     mieScale: 5.4,
+    cloudCover: 0.52,
+    cloudSilver: 1.35,
+    cloudNightGlow: 4.5,
     wetTarget: 0.82,
     rainTarget: 0.14,
     fogDensity: 0.00095,
@@ -143,6 +156,9 @@ const MOODS: Record<Mood, MoodPreset> = {
     sunColor: 0x99b2dd,
     ev: 4.85,
     mieScale: 5.5,
+    cloudCover: 0.78,
+    cloudSilver: 0.50,
+    cloudNightGlow: 2.8,
     wetTarget: 0.94,
     rainTarget: 0.42,
     fogDensity: 0.00135,
@@ -311,10 +327,13 @@ let curNightFactor = 0;
 let trainTimeOffset = 0;
 let metalfx = false;
 let rainOverride: boolean | null = null;
+let weatherLocked = false;
 let curWet = 0.08;
 let curRain = 0.0;
 let livingCity: LivingTokyoSystem | null = null;
 let trainSystem: RailwayTrainSystem | null = null;
+let eaveDrips: EaveDripSystem | null = null;
+let windField: WindField | null = null;
 let lastNaniteLogSec = -10;
 let simElapsedSec = 0;
 
@@ -403,7 +422,10 @@ function updateLightIntensities(p: MoodPreset, nightLampFactor: number, cameraPo
       const base = (child.userData.baseIntensity as number | undefined) ?? child.intensity;
       const grp = child.userData.group as string | undefined;
       const isNightFixture = grp === "lamp" || grp === "lantern" || grp === "sign";
-      child.intensity = base * p.lightScale * (isNightFixture ? nightLampFactor : 1) * smoothFade;
+      const nextInt = base * p.lightScale * (isNightFixture ? nightLampFactor : 1) * smoothFade;
+      if (Math.abs(child.intensity - nextInt) > 1e-3 * Math.max(1, nextInt)) {
+        child.intensity = nextInt;
+      }
     }
   }
 }
@@ -422,6 +444,26 @@ function applyPresetState(
   sun.color.set(p.sunColor);
   sky.mieScale = p.mieScale;
   sky.skyLightIntensity = skyLightIntensity;
+  if (p.cloudCover <= 0.001) {
+    sky.clouds = null;
+  } else {
+    const prev = sky.clouds;
+    if (
+      !prev ||
+      Math.abs(prev.coverage - p.cloudCover) > 1e-3 ||
+      Math.abs((prev.silverLining ?? 1.25) - p.cloudSilver) > 1e-2 ||
+      Math.abs((prev.nightGlow ?? 0) - p.cloudNightGlow) > 1e-2
+    ) {
+      sky.setClouds(+p.cloudCover.toFixed(4), {
+        altitude: 1350,
+        thickness: 1350,
+        density: 0.058,
+        wind: [22, 34],
+        silverLining: +p.cloudSilver.toFixed(3),
+        nightGlow: +p.cloudNightGlow.toFixed(3),
+      });
+    }
+  }
   camera.setManualExposure(p.ev);
 
   const el = (p.sunElev * Math.PI) / 180;
@@ -525,6 +567,9 @@ function blendMood(from: Mood, to: Mood, rawT: number, camera: PerspectiveCamera
     sunColor: lerpHex(a.sunColor, b.sunColor, t),
     ev: lerp(a.ev, b.ev, tEv),
     mieScale: lerp(a.mieScale, effectiveMieB, s),
+    cloudCover: lerp(a.cloudCover, b.cloudCover, s),
+    cloudSilver: lerp(a.cloudSilver, b.cloudSilver, s),
+    cloudNightGlow: lerp(a.cloudNightGlow, b.cloudNightGlow, s),
     wetTarget: lerp(a.wetTarget, b.wetTarget, s),
     rainTarget: lerp(a.rainTarget, b.rainTarget, s),
     fogDensity: lerp(a.fogDensity, effectiveFogB, tFog),
@@ -619,7 +664,6 @@ function buildScene(room: string) {
     sun,
     dynamic: true,
     aerialPerspective: 1.55,
-    cirrus: 0.42,
     glow: new Color().setRGB(0.76, 0.86, 1.18),
     glowIntensity: 0.045,
     horizonGlow: new Color().setRGB(1.12, 1.05, 0.94),
@@ -636,6 +680,9 @@ function buildScene(room: string) {
 
   rainCurtain = new RainCurtain({ drops: 6000 });
   scene.add(rainCurtain);
+
+  eaveDrips = new EaveDripSystem();
+  scene.add(eaveDrips);
 
   lightsGroup = new Group();
   lightsGroup.name = "lights";
@@ -659,9 +706,11 @@ function buildScene(room: string) {
     1080,
   );
 
-  // 2. Dynamic Live Systems: Crossing Bullet Trains + Shuto Expressway Vehicles + Rigged Walking Pedestrians
+  // 2. Dynamic Live Systems: Crossing Bullet Trains + Shuto Expressway Vehicles + Rigged Walking Pedestrians + Unified Wind Field
   trainSystem = new RailwayTrainSystem(scene, mats);
   livingCity = new LivingTokyoSystem(scene, mats, sampleExpresswayCurves(), true);
+  windField = new WindField(scene, mats);
+  windField.update(0, curRain);
 
   const startFlyIn = roomBase.includes("-flyin");
   const initialView: HeroView = startFlyIn ? { ...HERO_VIEWS[3] } : { ...HERO_VIEWS[0] };
@@ -692,6 +741,7 @@ function buildScene(room: string) {
 
   // Stream initial DAG cut for starting camera pose so frame 0 has zero missing foreground clusters
   naniteDag.flushImmediate(camera);
+  updateLightIntensities(activePreset, mood === "day" && !blendActive ? 0 : 1, cam.pos);
   printNaniteTelemetry();
 
   return {
@@ -809,6 +859,7 @@ export default defineGame<Record<string, never>>({
         if (naniteDag) naniteDag.update(w.camera, stepDt);
         if (trainSystem) trainSystem.update(simElapsedSec + trainTimeOffset);
         if (livingCity) livingCity.update(stepDt, curNightFactor > 0.35);
+        if (windField) windField.update(simElapsedSec, curRain);
       }
       printNaniteTelemetry();
     },
@@ -816,24 +867,56 @@ export default defineGame<Record<string, never>>({
       const pl = payload as { from?: Mood; to?: Mood; t?: number } | undefined;
       if (!pl?.from || !pl?.to || typeof pl.t !== "number") return;
       if (!(pl.from in MOODS) || !(pl.to in MOODS)) return;
+      weatherLocked = false;
       blendMood(pl.from, pl.to, pl.t, w.camera);
+    },
+    set_weather: (_w, payload: unknown) => {
+      const pl = payload as { wetness?: number; rain?: number; cloudCover?: number; wind?: [number, number] } | undefined;
+      if (!pl) return;
+      if (typeof pl.wetness === "number") {
+        weatherLocked = true;
+        curWet = Math.max(0, Math.min(1, pl.wetness));
+        scene.wetness = curWet;
+      }
+      if (typeof pl.rain === "number") {
+        weatherLocked = true;
+        curRain = Math.max(0, Math.min(1, pl.rain));
+        scene.rain = curRain;
+      }
+      if (typeof pl.cloudCover === "number") {
+        if (pl.cloudCover <= 0.001) {
+          sky.clouds = null;
+        } else {
+          sky.setClouds(Math.max(0, Math.min(1, pl.cloudCover)), {
+            altitude: 1350,
+            thickness: 1350,
+            density: 0.058,
+            wind: pl.wind ?? [22, 34],
+            silverLining: activePreset.cloudSilver,
+            nightGlow: activePreset.cloudNightGlow,
+          });
+        }
+      }
+      if (windField) windField.update(simElapsedSec, curRain);
     },
     set_train_offset: (_w, payload: unknown) => {
       const pl = payload as { offset?: number } | undefined;
       if (typeof pl?.offset === "number") trainTimeOffset = pl.offset;
     },
     logNaniteStats: () => printNaniteTelemetry(),
-    golden: (w) => { cam.flyIn = false; rainOverride = null; applyMood("golden", w.camera); },
-    day: (w) => { cam.flyIn = false; rainOverride = null; applyMood("day", w.camera); },
-    dusk: (w) => { cam.flyIn = false; rainOverride = null; applyMood("dusk", w.camera); },
-    night: (w) => { cam.flyIn = false; rainOverride = null; applyMood("night", w.camera); },
+    golden: (w) => { cam.flyIn = false; rainOverride = null; weatherLocked = false; applyMood("golden", w.camera); },
+    day: (w) => { cam.flyIn = false; rainOverride = null; weatherLocked = false; applyMood("day", w.camera); },
+    dusk: (w) => { cam.flyIn = false; rainOverride = null; weatherLocked = false; applyMood("dusk", w.camera); },
+    night: (w) => { cam.flyIn = false; rainOverride = null; weatherLocked = false; applyMood("night", w.camera); },
     cycleMood: (w) => {
       cam.flyIn = false;
       rainOverride = null;
+      weatherLocked = false;
       const order: Mood[] = ["golden", "day", "dusk", "night"];
       applyMood(order[(order.indexOf(mood) + 1) % order.length], w.camera);
     },
     toggleRain: () => {
+      weatherLocked = false;
       const targetNow = rainOverride === null ? activePreset.rainTarget > 0.1 : rainOverride;
       rainOverride = !targetNow;
       console.log(`WalkRT · rain=${rainOverride ? "ON" : "OFF"}`);
@@ -888,8 +971,8 @@ export default defineGame<Record<string, never>>({
   },
   frame(f: FrameContext<Record<string, never>>) {
     const dt = f.dt;
-    if (dt <= 0) return;
-    simElapsedSec += dt;
+    if (dt <= 0 && !f.snap) return;
+    simElapsedSec += Math.max(0, dt);
 
     // 1. Unbroken 300m -> 1.66m Continuous Fly-In Camera & Synchronized Atmosphere
     let bobY = 0;
@@ -970,16 +1053,18 @@ export default defineGame<Record<string, never>>({
       aimCamera(f.camera, bobY);
     }
 
-    // 2. Weather ramp (when not driven externally by blendMood)
+    // 2. Weather ramp (when not driven externally by blendMood or explicit set_weather lock)
     const preset = activePreset;
-    if (!blendActive) {
+    if (!blendActive && !weatherLocked) {
       const targetWet = rainOverride === null ? preset.wetTarget : rainOverride ? 0.95 : 0.0;
       const targetRain = rainOverride === null ? preset.rainTarget : rainOverride ? 0.45 : 0.0;
       const rate = Math.min(1, dt * 0.7);
       curWet += (targetWet - curWet) * rate;
       curRain += (targetRain - curRain) * rate;
-      scene.wetness = curWet;
-      scene.rain = curRain;
+      if (Math.abs(curWet - targetWet) < 1e-4) curWet = targetWet;
+      if (Math.abs(curRain - targetRain) < 1e-4) curRain = targetRain;
+      if (Math.abs(scene.wetness - curWet) > 5e-4) scene.wetness = curWet;
+      if (Math.abs(scene.rain - curRain) > 5e-4) scene.rain = curRain;
     }
 
     // 3. Evaluate Nanite Cluster-DAG screen-space error cut & stream out-of-core pages
@@ -988,18 +1073,24 @@ export default defineGame<Record<string, never>>({
     }
     updateLightIntensities(preset, mood === "day" && !blendActive ? 0 : 1, cam.pos);
 
-    // 4. Live animated bullet trains + Shuto Expressway traffic + rigged walking pedestrians
+    // 4. Live animated bullet trains + Shuto Expressway traffic + rigged walking pedestrians + Unified Gusting Wind Field
     if (trainSystem) {
       trainSystem.update(simElapsedSec + trainTimeOffset);
     }
     if (livingCity) {
       livingCity.update(dt, curNightFactor > 0.35);
     }
+    if (windField) {
+      windField.update(f.time, curRain);
+    }
 
     // 5. Subtle lantern shimmer at dusk/night
     if (curNightFactor > 0.25 && f.time > 0.001) {
       const pulse = 1 + 0.02 * Math.sin(f.time * 2.1) + 0.01 * Math.sin(f.time * 6.3);
-      mats.atlasLanternWarm.emissiveIntensity = preset.signNits * 0.94 * pulse;
+      const nextLantern = preset.signNits * 0.94 * pulse;
+      if (Math.abs(mats.atlasLanternWarm.emissiveIntensity - nextLantern) > 0.008 * Math.max(1, preset.signNits)) {
+        mats.atlasLanternWarm.emissiveIntensity = nextLantern;
+      }
     }
   },
 });

@@ -852,10 +852,11 @@ export function buildHeroBuilding(
     ironB.tube([[exOut + dir * 0.03, eyBot - 0.04, zMin + 0.05], [exOut + dir * 0.03, eyBot - 0.04, zMax - 0.05]], 0.032, 6);
   }
 
-  // Noren Curtain (with bamboo rod wall sockets & wind sway)
+  // Noren Curtain (with bamboo rod wall sockets & wind sway — instantiated dynamically by WindField!)
   if (spec.noren) {
     const norenGroup = new Group();
     norenGroup.name = `noren_${spec.id}`;
+    norenGroup.movable = true;
     const nx = xFront + dir * 0.18;
     const nyTop = groundY + 2.48;
     norenGroup.position.set(nx, nyTop, (doorZ0 + doorZ1) * 0.5);

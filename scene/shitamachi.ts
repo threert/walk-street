@@ -125,23 +125,18 @@ function addLaundryRack(
   for (const fx of [-0.45, 0.0, 0.45]) {
     pipe.tube([[cx + fx * hw, roofY + h, cz - hd], [cx + fx * hw, roofY + h, cz + hd]], 0.018, 5);
   }
-  // Hanging laundry sheets/towels draped across the poles with subtle organic vertical flutter!
+  // Hanging laundry sheets/towels are driven live by `WindField` (`weather-physics.ts`); keep RNG draws identical for determinism!
   const poleZs = [cz - hd * 0.55, cz + hd * 0.10, cz + hd * 0.65];
   let ci = 0;
   for (const pz of poleZs) {
     pipe.tube([[cx - hw, roofY + h - 0.12, pz], [cx + hw, roofY + h - 0.12, pz]], 0.018, 4);
     const nItems = 3 + Math.floor(rng.next() * 2);
     for (let k = 0; k < nItems; k++) {
-      const mat = colors[ci++ % colors.length];
-      const cloth = batch.get(mat);
-      const ix = cx - hw + 0.32 + (k / Math.max(1, nItems - 1)) * Math.max(0.4, w - 0.64) + rng.range(-0.08, 0.08);
-      const cw = rng.range(0.30, 0.70);
-      const ch = rng.range(0.46, 0.98);
-      const topY = roofY + h - 0.12;
-      const sway = rng.range(-0.08, 0.08);
-      // Front & back hanging sheet halves (slight billow thickness!)
-      cloth.quad([ix - cw * 0.5, topY - ch, pz - 0.03 + sway], [ix + cw * 0.5, topY - ch, pz - 0.03 + sway], [ix + cw * 0.5, topY, pz - 0.02], [ix - cw * 0.5, topY, pz - 0.02]);
-      cloth.quad([ix + cw * 0.5, topY - ch, pz + 0.03 + sway], [ix - cw * 0.5, topY - ch, pz + 0.03 + sway], [ix - cw * 0.5, topY, pz + 0.02], [ix + cw * 0.5, topY, pz + 0.02]);
+      void colors[ci++ % colors.length];
+      void rng.range(-0.08, 0.08);
+      void rng.range(0.30, 0.70);
+      void rng.range(0.46, 0.98);
+      void rng.range(-0.08, 0.08);
     }
   }
 }

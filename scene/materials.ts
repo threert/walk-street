@@ -17,6 +17,7 @@ import {
 } from "@threert/scene";
 import { InteriorParallaxMaterial } from "./interior-parallax.ts";
 import { createModularFacadeMaterials, type ModularFacadeMaterials } from "./modular-facades.ts";
+import { WK_PUDDLE_RIPPLES_WGSL } from "./weather-physics.ts";
 
 const texCache = new Map<string, Texture>();
 const px = (r: number, g: number, b: number) => new Uint8Array([r, g, b, 255]);
@@ -76,34 +77,11 @@ fn wk_fbm2(p: vec2<f32>) -> f32 {
     let q = mat2x2<f32>(1.6, 1.2, -1.2, 1.6) * p + vec2<f32>(17.1, 9.3);
     return (0.6667 * wk_vnoise(p) + 0.3333 * wk_vnoise(q));
 }
-fn wk_ripples(x: vec2<f32>, t: f32) -> vec2<f32> {
-    let q = x / 0.35;
-    let c = floor(q);
-    var g = vec2<f32>(0.0);
-    let o = vec2<i32>(select(-1, 0, q.x - c.x >= 0.5), select(-1, 0, q.y - c.y >= 0.5));
-    for (var j = 0; j <= 1; j++) {
-        for (var i = 0; i <= 1; i++) {
-            let ci = vec2<i32>(i32(c.x) + o.x + i, i32(c.y) + o.y + j);
-            let ph = t * 0.9 + wk_hash(ci.x, ci.y, 13);
-            let age = fract(ph);
-            let cyc = i32(floor(ph));
-            if (wk_hash(ci.x * 31 + cyc, ci.y, 17) > 0.45) { continue; }
-            let dv = q - (vec2<f32>(ci) + vec2<f32>(wk_hash(ci.x + cyc, ci.y, 7), wk_hash(ci.x, ci.y + cyc, 11)));
-            let dist = length(dv);
-            let xr = (dist - age * 0.6) * 22.0;
-            if (abs(xr) < 6.2831853 && dist > 1e-4) {
-                let amp = (1.0 - age) * (1.0 - age) * (1.0 - abs(xr) / 6.2831853);
-                g += dv / dist * (cos(xr) * amp);
-            }
-        }
-    }
-    return g;
-}
 fn wk_stain(p: vec2<f32>, c: vec2<f32>, rad: f32, n: f32) -> f32 {
     let d = length(p - c) / rad;
     return 1.0 - smoothstep(0.45, 1.0 + (n - 0.5) * 0.35, d);
 }
-`;
+` + WK_PUDDLE_RIPPLES_WGSL;
 
 // ---------------------------------------------------------------- 1. Coupled Asphalt (organic cracks, coarse grain, worn paint, trench seams, manhole collar)
 const WALK_ASPHALT = new MaterialFunction("walk_asphalt", {
@@ -232,14 +210,17 @@ const WALK_ASPHALT = new MaterialFunction("walk_asphalt", {
         // Porous damp Japanese asphalt keeps natural satin micro-roughness (0.32..0.44), never plastic wrap
         rough = mix(rough, clamp(rough * 0.44, 0.30, 0.46), wet);
         n = normalize(mix(n, ng, 0.32 * wet));
-        // Standing water films have soft rain-disturbed micro-roughness rather than hard chrome mirror cutouts
-        let waterRough = 0.052 + 0.025 * i.rain;
-        rough = mix(rough, waterRough, pud * 0.92);
+        // Standing water films settle to a crisp flat mirror at rain == 0 and carry multi-ring concentric splash ripples in rain
+        let waterRough = 0.018 + 0.022 * clamp(i.rain, 0.0, 1.0);
+        rough = mix(rough, waterRough, pud * 0.95);
         col = mix(col, col * 0.78, pud);
-        n = normalize(mix(n, ng, pud * 0.88));
-        if (i.rain > 0.0 && ng.y > 0.6 && i.depth == 0u) {
-            let g = wk_ripples(p.xz, i.time) * i.rain * (0.022 + 0.085 * pud);
+        n = normalize(mix(n, ng, pud * 0.94));
+        if (i.rain > 0.002 && pud > 0.06 && ng.y > 0.6 && i.near) {
+            let g = wk_puddle_ripples(p.xz, i.time, i.rain, pud);
             n = normalize(n - vec3<f32>(g.x, 0.0, g.y));
+            if (i.rain > 0.01 && pud > 0.12) {
+                o.animated = true;
+            }
         }
     }
 
@@ -341,12 +322,15 @@ const WALK_SIDEWALK = new MaterialFunction("walk_sidewalk", {
         col *= mix(1.0, 0.60, damp);
         rough = mix(rough, clamp(rough * 0.50, 0.36, 0.54), wet);
         n = normalize(mix(n, ng, 0.26 * wet));
-        rough = mix(rough, 0.068 + 0.025 * i.rain, pud);
+        rough = mix(rough, 0.024 + 0.024 * clamp(i.rain, 0.0, 1.0), pud);
         col = mix(col, col * 0.80, pud);
-        n = normalize(mix(n, ng, pud * 0.85));
-        if (i.rain > 0.0 && ng.y > 0.6 && i.depth == 0u) {
-            let g = wk_ripples(p.xz, i.time) * i.rain * (0.018 + 0.075 * pud);
+        n = normalize(mix(n, ng, pud * 0.92));
+        if (i.rain > 0.002 && pud > 0.06 && ng.y > 0.6 && i.near) {
+            let g = wk_puddle_ripples(p.xz, i.time, i.rain, pud);
             n = normalize(n - vec3<f32>(g.x, 0.0, g.y));
+            if (i.rain > 0.01 && pud > 0.12) {
+                o.animated = true;
+            }
         }
     }
 
@@ -1220,17 +1204,16 @@ const TOKYO_VT_ARCH = new MaterialFunction("tokyo_vt_arch", {
 });
 
 // ---------------------------------------------------------------- 6. Backlit Alpha-Cutout Botanical Foliage Shader (true serrated leaves + sunlit translucency!)
+// Base leaf silhouette & colour come from `foliageCard.map` (`leafTex`), enabling ThreeRT 2-bit `Stream::Cutouts`
+// hardware ray micromaps while preserving full world-space autumn bough variation & sunlit translucency!
 const WALK_FOLIAGE = new MaterialFunction("walk_foliage", {
   params: { SunDir: [0.45, 0.58, 0.68, 0], BacklitNits: 140 },
-  textures: ["LeafTex"],
   helpers: WALK_NOISE,
   code: `
-    let s = msample_color(m, i, $LeafTex, i.uv, exp2(i.uvd));
-    o.opacity = s.a;
     // Per-bough organic autumn-sunlit color variation based on world position
     let wv = wk_fbm(i.wp.xz * 0.55 + vec2<f32>(i.wp.y * 0.4, 2.3));
     let sunCrown = smoothstep(3.8, 9.2, i.wp.y);
-    var col = s.rgb * mix(vec3<f32>(0.88, 0.94, 0.85), vec3<f32>(1.18, 1.04, 0.72), wv * (0.45 + 0.55 * sunCrown));
+    var col = base.base * mix(vec3<f32>(0.88, 0.94, 0.85), vec3<f32>(1.18, 1.04, 0.72), wv * (0.45 + 0.55 * sunCrown));
     o.base = col;
     o.roughness = 0.48;
     o.metallic = 0.0;
@@ -1751,8 +1734,8 @@ export function createStreetMaterials(): StreetMaterials {
   const modKit = createModularFacadeMaterials(phTex);
 
   // Alpha-Cutout Backlit Botanical Foliage Card (zelkova leaf boughs)
-  const foliageCard = new MeshStandardMaterial({ name: "foliageCard", alphaTest: 0.42, side: "double" });
-  foliageCard.shader = WALK_FOLIAGE.with({ SunDir: [0.45, 0.58, 0.68, 0], BacklitNits: 140 }, { LeafTex: leafTex });
+  const foliageCard = new MeshStandardMaterial({ name: "foliageCard", map: leafTex, alphaTest: 0.42, side: "double" });
+  foliageCard.shader = WALK_FOLIAGE.with({ SunDir: [0.45, 0.58, 0.68, 0], BacklitNits: 140 });
 
   // Gnarled PBR Tree Bark (scanned weathered wood relief + lichen/grime!)
   const bark = new SurfaceMaterial({
@@ -2036,7 +2019,7 @@ export function createStreetMaterials(): StreetMaterials {
     winDayNits: number,
     winNightNits: number,
   ) => {
-    foliageCard.shader = WALK_FOLIAGE.with({ SunDir: [sunDir[0], sunDir[1], sunDir[2], 0], BacklitNits: leafBacklit }, { LeafTex: leafTex });
+    foliageCard.shader = WALK_FOLIAGE.with({ SunDir: [sunDir[0], sunDir[1], sunDir[2], 0], BacklitNits: leafBacklit });
     canvasCream.shader = WALK_CANVAS.with({ Tint: [0.90, 0.83, 0.71, 1], BacklitNits: canvasBacklit });
     canvasTeal.shader = WALK_CANVAS.with({ Tint: [0.24, 0.38, 0.34, 1], BacklitNits: canvasBacklit * 0.45 });
     canvasBurgundy.shader = WALK_CANVAS.with({ Tint: [0.46, 0.17, 0.18, 1], BacklitNits: canvasBacklit * 0.45 });

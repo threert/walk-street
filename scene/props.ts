@@ -754,6 +754,7 @@ export function addLanternGarland(
 ) {
   const group = new Group();
   group.name = "lantern_garland";
+  group.movable = true;
   const wire = new MeshBuilder();
   wire.cable(a, b, sag, 0.01, 14);
   group.add(wire.toMesh(M.darkIron, "garland_wire"));
