@@ -602,13 +602,7 @@ function buildMaterialLookup(M: StreetMaterials): Record<string, MeshStandardMat
 
 function printNaniteTelemetry() {
   if (!naniteDag) return;
-  const s = naniteDag.stats(cam.pos);
-  const pct = ((s.residentTris / Math.max(1, s.virtualTris)) * 100).toFixed(1);
-  console.log(
-    `[Nanite DAG] alt=${cam.pos[1].toFixed(1)}m · cut=${s.activeClusters}/${s.totalClusters} clusters · ` +
-      `resident=${(s.residentTris / 1e6).toFixed(2)}M/${(s.virtualTris / 1e6).toFixed(2)}M tris (${pct}%) · ` +
-      `pages=${s.streamedPages} · preloadedGLBs=${s.preloadedModels} · maxErr=${s.maxPxError.toFixed(2)}px`,
-  );
+  console.log(naniteDag.formatSummary(cam.pos));
 }
 
 function buildScene(room: string) {

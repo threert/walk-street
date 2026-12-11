@@ -6,6 +6,7 @@ import { Color, InstancedMesh, type Object3D } from "@threert/scene";
 import { MaterialBatcher, MeshBuilder, MultiMatBuilder, makeRng } from "./builder.ts";
 import type { StreetMaterials } from "./materials.ts";
 import { placeMeshyBuilding, type MeshyBuildingId } from "./meshy-buildings.ts";
+import { recordInteriorWindows } from "./modular-facades.ts";
 import { isClearOfRailway } from "./railway.ts";
 
 /** Adds a sculpted iconic Tokyo skyscraper (supports tapered Toranomon tower, rounded twin-peak, finned slab & stepped crown). */
@@ -168,6 +169,7 @@ function compileUrbanCarpetArchetypes(M: StreetMaterials) {
         if (bx1 > bx0) {
           glass.box(bx0, fy + 0.10, z1 - 0.04, bx1, fy + 1.65, z1 + 0.07, 1);
           glass.box(bx0, fy + 0.10, z0 - 0.07, bx1, fy + 1.65, z0 + 0.04, 1);
+          recordInteriorWindows(2);
         }
       }
       for (let iz = 0; iz < nZ; iz++) {
@@ -176,6 +178,7 @@ function compileUrbanCarpetArchetypes(M: StreetMaterials) {
         if (bz1 > bz0) {
           glass.box(x1 - 0.04, fy + 0.10, bz0, x1 + 0.07, fy + 1.65, bz1, 1);
           glass.box(x0 - 0.07, fy + 0.10, bz0, x0 + 0.04, fy + 1.65, bz1, 1);
+          recordInteriorWindows(2);
         }
       }
       if (withBalconies) {
@@ -194,7 +197,7 @@ function compileUrbanCarpetArchetypes(M: StreetMaterials) {
     const wall = mb.get(kind === 2 ? M.tokyoMidTerracotta : kind === 3 ? M.tokyoMidSlate : M.tokyoMidWhite);
     const trim = mb.get(M.tokyoMidGrey);
     const roof = mb.get(M.shitamachiRoofMembrane);
-    const glass = mb.get(M.tokyoGlassDark);
+    const glass = mb.get(M.interiorParallaxMidrise);
     const silver = mb.get(M.tokyoPipeSilver);
     const steel = mb.get(M.tokyoHvacSteel);
     const hvac = mb.get(M.tokyoHvacWhite);

@@ -10,8 +10,6 @@ function findRendererBinary(): string {
   const candidates = [
     process.env.THREERT_RENDER,
     join(root, "engine/renderer/target/release/threert-render"),
-    resolve(root, "../wt/ThreeRT-three-path/renderer/target/release/threert-render"),
-    resolve(root, "../ThreeRT/renderer/target/release/threert-render"),
   ].filter((p): p is string => Boolean(p));
   for (const c of candidates) {
     if (existsSync(c)) return c;

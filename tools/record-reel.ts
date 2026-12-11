@@ -29,8 +29,6 @@ function findRendererBin(): string {
   const candidates = [
     process.env.THREERT_RENDER_BIN,
     process.env.THREERT_RENDER,
-    resolve(root, `../wt/ThreeRT-three-path/renderer/target/release/threert-render${ext}`),
-    resolve(root, `../ThreeRT/renderer/target/release/threert-render${ext}`),
     resolve(root, `engine/renderer/target/release/threert-render${ext}`),
   ].filter((p): p is string => Boolean(p));
   for (const c of candidates) {

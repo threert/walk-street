@@ -16,6 +16,15 @@ import { ATLAS_RECTS, ATLAS_SIZE } from "./atlas-rects.ts";
 import { MaterialBatcher, MeshBuilder, atlasUV, makeRng } from "./builder.ts";
 import type { StreetMaterials } from "./materials.ts";
 import { placeMeshyBuilding, type MeshyBuildingId } from "./meshy-buildings.ts";
+import {
+  addModularAcCondenser,
+  addModularBalconyDivider,
+  addModularCasementWindow,
+  addModularLouverGrille,
+  addModularMeterAndConduitRiser,
+  addModularRollupShutterHood,
+  recordInteriorWindows,
+} from "./modular-facades.ts";
 
 const uv = (key: string) => atlasUV(ATLAS_RECTS[key], ATLAS_SIZE);
 
@@ -322,49 +331,40 @@ export function buildHeroBuilding(
   const plinthB = batch.get(M.concreteTrim);
   const seamB = batch.get(M.mortarSeam);
 
-  // 1. Upper-floor main building mass — ALL hero buildings use textured masonry + REAL 3D recessed window bays on front, rear & exposed corners!
+  // 1. Upper-floor main building mass — M2 high-texel (0.430 mm/px) modular ceramic tile & fair-faced concrete + 3D casement windows!
   const heroUpperMap: Record<BuildingSpec["facade"], MeshStandardMaterial> = {
-    brickWarm: M.heroBrickWarm,
-    brickDark: M.heroStuccoRough,
-    brickWhite: M.heroStuccoRough,
+    brickWarm: M.modTileTerracotta,
+    brickDark: M.heroBrickDark,
+    brickWhite: M.modTileWarm,
     stuccoWhite: M.heroStuccoRough,
-    tileCream: M.heroTileCream,
-    concreteArch: M.heroConcreteArch,
-    claddingDark: M.claddingDark,
-    plasterBeige: M.heroTileCream,
-    tileSlate: M.tileSlate,
+    tileCream: M.modTileWarm,
+    concreteArch: M.modConcreteForm,
+    claddingDark: M.modTileSlate,
+    plasterBeige: M.modTileWarm,
+    tileSlate: M.modTileSlate,
   };
   const upperWallMat = heroUpperMap[spec.facade] ?? facadeMat;
   const upperWallB = batch.get(upperWallMat);
   upperWallB.box(xMin, groundY + gfH, zMin, xMax, totalH, zMax, 1);
 
-  // REAL 3D RECESSED UPPER WINDOWS ON FRONT (`xFront`), REAR (`xBack`), AND EXPOSED CORNER FLANKS (`zMin` / `zMax`)!
+  const kitRefs = {
+    frameMat: spec.trim === "cedar" || spec.trim === "darkWood" ? M.modAnodizedBronze : M.modAnodizedSilver,
+    sillMat: M.concreteTrim,
+    glassMat: M.interiorParallaxHero,
+    galvMat: M.modGalvanizedSteel,
+    silverMat: M.modAnodizedSilver,
+    hvacBodyMat: M.tokyoHvacWhite,
+    darkIronMat: M.darkIron,
+    copperWrapMat: M.modCopperWrap,
+    brassMat: M.warmBrass,
+    gasketMat: M.modRubberGasket,
+  };
+
+  // REAL 3D RECESSED MODULAR CASEMENT WINDOWS + INTERIOR PARALLAX ON FRONT (`xFront`), REAR (`xBack`), AND EXPOSED FLANKS!
   {
-    const winGlassB = batch.get(M.upperWindowGlass);
-    const frameW = spec.trim === "cedar" || spec.trim === "darkWood" ? batch.get(M.darkWood) : bronzeB;
     const bayTarget = 2.35;
     const nWin = Math.max(2, Math.floor((width - 1.1) / bayTarget));
     const span = width - 1.1;
-
-    const emitXFaceWindow = (xWall: number, faceDir: 1 | -1, wy0: number, wy1: number, wcz: number, whw: number, fl: number, b: number) => {
-      const wz0 = wcz - whw, wz1 = wcz + whw;
-      const xOuter = xWall + faceDir * 0.085;
-      const xGlass = xWall + faceDir * 0.025;
-      frameW.box(Math.min(xWall, xOuter), wy0, wz0 - 0.06, Math.max(xWall, xOuter), wy1 + 0.06, wz0 + 0.02, 1);
-      frameW.box(Math.min(xWall, xOuter), wy0, wz1 - 0.02, Math.max(xWall, xOuter), wy1 + 0.06, wz1 + 0.06, 1);
-      frameW.box(Math.min(xWall, xOuter), wy1, wz0 - 0.06, Math.max(xWall, xOuter), wy1 + 0.08, wz1 + 0.06, 1);
-      plinthB.chamferBox(Math.min(xWall, xWall + faceDir * 0.14), wy0 - 0.08, wz0 - 0.10, Math.max(xWall, xWall + faceDir * 0.14), wy0 + 0.01, wz1 + 0.10, 0.012);
-      frameW.box(Math.min(xGlass, xGlass + faceDir * 0.045), wy0, wcz - 0.024, Math.max(xGlass, xGlass + faceDir * 0.045), wy1, wcz + 0.024, 1);
-      const ty = wy0 + (wy1 - wy0) * 0.7;
-      frameW.box(Math.min(xGlass, xGlass + faceDir * 0.04), ty - 0.02, wz0, Math.max(xGlass, xGlass + faceDir * 0.04), ty + 0.02, wz1, 1);
-      const variant = (fl * 3 + b + Math.floor(r.next() * 4)) % 4;
-      const u0 = variant * 0.25 + 0.005, u1 = (variant + 1) * 0.25 - 0.005;
-      if (faceDir > 0) {
-        winGlassB.quad([xGlass, wy0, wz1], [xGlass, wy0, wz0], [xGlass, wy1, wz0], [xGlass, wy1, wz1], [u0, 0.02, u1, 0.98]);
-      } else {
-        winGlassB.quad([xGlass, wy0, wz0], [xGlass, wy0, wz1], [xGlass, wy1, wz1], [xGlass, wy1, wz0], [u0, 0.02, u1, 0.98]);
-      }
-    };
 
     for (let fl = 1; fl < spec.floors; fl++) {
       const wy0 = groundY + gfH + (fl - 1) * spec.floorH + 0.78;
@@ -374,16 +374,33 @@ export function buildHeroBuilding(
         for (let b = 0; b < nWin; b++) {
           const wcz = zMin + 0.55 + ((b + 0.5) / nWin) * span;
           const whw = Math.min(0.76, (span / nWin) * 0.36);
-          emitXFaceWindow(xFront, dir, wy0, wy1, wcz, whw, fl, b);
+          addModularCasementWindow(batch, kitRefs, "x", xFront, dir, wcz - whw, wcz + whw, wy0, wy1, true);
+        }
+
+        // Extruded ventilation louver grilles mounted neatly on selected spandrel piers
+        if (nWin >= 3 && (fl + seed) % 2 === 0) {
+          const pierZ = zMin + 0.55 + (1.0 / nWin) * span;
+          addModularLouverGrille(batch, kitRefs, "x", xFront, dir, pierZ - 0.16, pierZ + 0.16, wy1 - 0.38, wy1 - 0.04);
+        }
+
+        // Wall-mounted split AC condenser units with bolted L-brackets & copper piping on clear non-balcony 2F piers
+        if (fl === 1 && nWin >= 4 && (!spec.blade || spec.id === "e_tailor" || spec.id === "w_mart")) {
+          const pierBetween01 = zMin + 0.55 + (1.0 / nWin) * span;
+          addModularAcCondenser(batch, kitRefs, "x", xFront, dir, pierBetween01, wy0 + 0.14, 0.80);
         }
       }
-      // Rear back-alley facade (`xBack`, facing `-dir`): recessed service windows + rear balconies/stairs!
+
+      // Rear back-alley facade (`xBack`, facing `-dir`): modular casements + split AC condensers!
       const backDir = (dir === 1 ? -1 : 1) as 1 | -1;
       for (let b = 0; b < nWin; b++) {
         if (b === nWin - 1) continue; // reserve last bay for exterior steel fire-escape stair & exhaust duct
         const wcz = zMin + 0.55 + ((b + 0.5) / nWin) * span;
         const whw = Math.min(0.66, (span / nWin) * 0.32);
-        emitXFaceWindow(xBack, backDir, wy0 + 0.08, wy1 - 0.08, wcz, whw, fl + 1, b);
+        addModularCasementWindow(batch, kitRefs, "x", xBack, backDir, wcz - whw, wcz + whw, wy0 + 0.08, wy1 - 0.08, false);
+      }
+      if (fl <= 2 && nWin >= 3) {
+        const rearAcZ = zMin + 0.55 + (1.0 / nWin) * span;
+        addModularAcCondenser(batch, kitRefs, "x", xBack, backDir, rearAcZ, wy0 + 0.12, 0.85);
       }
 
       // Exposed corner & upper-story Z-flanks (any floor >= 3 rising above adjacent roofs, plus block ends & Lantern Alley)
@@ -399,20 +416,11 @@ export function buildHeroBuilding(
         for (let sb = 0; sb < nSide; sb++) {
           const wcx = xMin + 0.7 + ((sb + 0.5) / nSide) * sideSpan;
           const whw = Math.min(0.62, (sideSpan / nSide) * 0.32);
-          const wx0 = wcx - whw, wx1 = wcx + whw;
-          const zOuter = zWall + zDir * 0.08;
-          const zGlass = zWall + zDir * 0.025;
-          frameW.box(wx0 - 0.05, wy0, Math.min(zWall, zOuter), wx0 + 0.02, wy1 + 0.06, Math.max(zWall, zOuter), 1);
-          frameW.box(wx1 - 0.02, wy0, Math.min(zWall, zOuter), wx1 + 0.05, wy1 + 0.06, Math.max(zWall, zOuter), 1);
-          frameW.box(wx0 - 0.05, wy1, Math.min(zWall, zOuter), wx1 + 0.05, wy1 + 0.08, Math.max(zWall, zOuter), 1);
-          plinthB.chamferBox(wx0 - 0.08, wy0 - 0.07, Math.min(zWall, zWall + zDir * 0.13), wx1 + 0.08, wy0 + 0.01, Math.max(zWall, zWall + zDir * 0.13), 0.012);
-          const variant = (fl * 2 + sb) % 4;
-          const u0 = variant * 0.25 + 0.005, u1 = (variant + 1) * 0.25 - 0.005;
-          if (zDir > 0) {
-            winGlassB.quad([wx0, wy0, zGlass], [wx1, wy0, zGlass], [wx1, wy1, zGlass], [wx0, wy1, zGlass], [u0, 0.02, u1, 0.98]);
-          } else {
-            winGlassB.quad([wx1, wy0, zGlass], [wx0, wy0, zGlass], [wx0, wy1, zGlass], [wx1, wy1, zGlass], [u0, 0.02, u1, 0.98]);
-          }
+          addModularCasementWindow(batch, kitRefs, "z", zWall, zDir, wcx - whw, wcx + whw, wy0, wy1, true);
+        }
+        if (fl === 3) {
+          const midFlankX = xMin + 0.7 + (1.0 / nSide) * sideSpan;
+          addModularLouverGrille(batch, kitRefs, "z", zWall, zDir, midFlankX - 0.18, midFlankX + 0.18, wy1 - 0.42, wy1 - 0.06);
         }
       }
     }
@@ -468,7 +476,19 @@ export function buildHeroBuilding(
   const xp1 = Math.max(xFront, xIntBack);
   trimB.box(xp0, groundY, zMin, xp1, groundY + gfH, shopZ0, 1);
   trimB.box(xp0, groundY, shopZ1, xp1, groundY + gfH, zMax, 1);
+  // Clad street-facing ground-floor piers in the building's high-texel 0.430 mm/px ceramic tile / concrete veneer!
+  upperWallB.box(Math.min(xFront, xFront + dir * 0.022), groundY + 0.34, zMin + 0.01, Math.max(xFront, xFront + dir * 0.022), groundY + gfH, shopZ0 - 0.01, 1);
+  upperWallB.box(Math.min(xFront, xFront + dir * 0.022), groundY + 0.34, shopZ1 + 0.01, Math.max(xFront, xFront + dir * 0.022), groundY + gfH, zMax - 0.01, 1);
   trimB.box(Math.min(xFront, xShopFace), groundY + gfH - 0.48, shopZ0, Math.max(xFront, xShopFace), groundY + gfH, shopZ1, 1);
+
+  // Exterior TEPCO-style electric meter & twin clamped steel conduit risers on non-poster side piers!
+  if (!spec.poster) {
+    addModularMeterAndConduitRiser(batch, kitRefs, xFront + dir * 0.022, dir, zMin + pierW * 0.46, groundY + 0.34, groundY + gfH - 0.18);
+  }
+  // Commercial steel roll-up shutter (`shattaa`) hood housing & guide tracks on flat-canopy storefronts!
+  if (spec.canopy === "flat_dark" || spec.canopy === "none") {
+    addModularRollupShutterHood(batch, kitRefs, xShopFace, dir, shopZ0 + 0.04, shopZ1 - 1.27, groundY, groundY + gfH - 0.78);
+  }
 
   // Structural Transition at Sidewalk Contact:
   // Recessed 2.5cm dark mortar/caulk shadow groove + chamfered granite water-table plinth shedding rain!
@@ -928,6 +948,10 @@ export function buildHeroBuilding(
         const bzk = bz0 + (k / nBars) * (bz1 - bz0);
         ironB.cylinder(bxOut, fy + 0.15, bzk, 0.01, 0.01, 0.87, 5);
       }
+      // M2: Modular balcony fire-escape privacy partition fin (`hedate-ita`) at balcony mid-span
+      if (bz1 - bz0 > 4.5) {
+        addModularBalconyDivider(batch, kitRefs, xFront, bxOut, (bz0 + bz1) * 0.5, fy + 0.15);
+      }
       if (r.next() < 0.7) {
         const py = fy + 0.15;
         const pz = bz0 + 0.75;
@@ -1121,17 +1145,19 @@ export function buildAlleyWalls(batch: MaterialBatcher, parent: Object3D, lights
 /** Street-end T-junction vista building & Meshy PBR mid-rise Tokyo commercial/residential blocks surrounding Aoyama-Koji. */
 export function buildUrbanBackdrop(batch: MaterialBatcher, parent: Object3D, M: StreetMaterials) {
   const trim = batch.get(M.concreteTrim);
-  const winGlass = batch.get(M.upperWindowGlass);
+  const winGlass = batch.get(M.interiorParallaxOffice);
+  const alum = batch.get(M.modAnodizedSilver);
   const iron = batch.get(M.darkIron);
 
-  // North T-junction hero mid-rise office tower (z = +50..+64): articulated 4-sided concrete mullions + sky-reflecting glass!
-  const heroConc = batch.get(M.heroConcreteArch);
+  // North T-junction hero mid-rise office tower (z = +50..+64): fair-faced modular concrete + 3D InteriorParallax office bays!
+  const heroConc = batch.get(M.modConcreteForm);
   const shutterB = batch.get(M.shutterMetal);
   const weatheredB = batch.get(M.castIronWeathered);
   heroConc.box(-14, 4.5, 50.2, 14, 24, 64, 1);
   // Solid ground-level side return walls at x = ±14 (closes the arcade flanks cleanly down to y = 0!)
   trim.box(-14.2, 0, 50.0, -13.3, 4.55, 64.1, 1);
   trim.box(13.3, 0, 50.0, 14.2, 4.55, 64.1, 1);
+  const officeLouverRefs = { silverMat: M.modAnodizedSilver, darkIronMat: M.darkIron };
   for (let fl = 0; fl < 5; fl++) {
     const fy0 = 5.2 + fl * 3.45;
     const fy1 = fy0 + 2.35;
@@ -1140,21 +1166,25 @@ export function buildUrbanBackdrop(batch: MaterialBatcher, parent: Object3D, M: 
       trim.box(bx - 0.28, fy0, 49.82, bx + 0.28, fy1 + 0.25, 50.3, 1);
       trim.box(bx - 0.28, fy0, 63.7, bx + 0.28, fy1 + 0.25, 64.18, 1);
       if (bx < 12) {
-        const variant = (fl * 2 + Math.abs(Math.round(bx))) % 4;
-        const u0 = variant * 0.25 + 0.01, u1 = (variant + 1) * 0.25 - 0.01;
-        winGlass.quad([bx + 2.72, fy0, 50.06], [bx + 0.28, fy0, 50.06], [bx + 0.28, fy1, 50.06], [bx + 2.72, fy1, 50.06], [u0, 0.04, u1, 0.96]);
-        winGlass.quad([bx + 0.28, fy0, 63.94], [bx + 2.72, fy0, 63.94], [bx + 2.72, fy1, 63.94], [bx + 0.28, fy1, 63.94], [u0, 0.04, u1, 0.96]);
+        const xm = bx + 1.5;
+        alum.box(xm - 0.025, fy0, 50.02, xm + 0.025, fy1, 50.12, 1);
+        alum.box(bx + 0.28, fy0 + 1.62, 50.02, bx + 2.72, fy0 + 1.67, 50.12, 1);
+        winGlass.quad([bx + 2.72, fy0, 50.06], [bx + 0.28, fy0, 50.06], [bx + 0.28, fy1, 50.06], [bx + 2.72, fy1, 50.06], [0, 1, 1, 0]);
+        winGlass.quad([bx + 0.28, fy0, 63.94], [bx + 2.72, fy0, 63.94], [bx + 2.72, fy1, 63.94], [bx + 0.28, fy1, 63.94], [0, 1, 1, 0]);
+        recordInteriorWindows(2);
+        if ((fl + Math.abs(Math.round(bx))) % 3 === 0) {
+          addModularLouverGrille(batch, officeLouverRefs, "z", 49.75, -1, xm - 0.24, xm + 0.24, fy0 - 0.62, fy0 - 0.22);
+        }
       }
     }
-    // Articulated ±X side-flank mullions & recessed windows (z = 50.6..63.4) so aerial rooftop glide sees rich architecture!
+    // Articulated ±X side-flank mullions & recessed 3D InteriorParallax windows (z = 50.6..63.4)
     for (let bz = 51.0; bz <= 63.0; bz += 3.0) {
       trim.box(-14.22, fy0, bz - 0.26, -13.85, fy1 + 0.25, bz + 0.26, 1);
       trim.box(13.85, fy0, bz - 0.26, 14.22, fy1 + 0.25, bz + 0.26, 1);
       if (bz < 62.5) {
-        const variant = (fl + Math.round(bz)) % 4;
-        const u0 = variant * 0.25 + 0.01, u1 = (variant + 1) * 0.25 - 0.01;
-        winGlass.quad([-14.04, fy0, bz + 0.26], [-14.04, fy0, bz + 2.74], [-14.04, fy1, bz + 2.74], [-14.04, fy1, bz + 0.26], [u0, 0.04, u1, 0.96]);
-        winGlass.quad([14.04, fy0, bz + 2.74], [14.04, fy0, bz + 0.26], [14.04, fy1, bz + 0.26], [14.04, fy1, bz + 2.74], [u0, 0.04, u1, 0.96]);
+        winGlass.quad([-14.04, fy0, bz + 0.26], [-14.04, fy0, bz + 2.74], [-14.04, fy1, bz + 2.74], [-14.04, fy1, bz + 0.26], [0, 1, 1, 0]);
+        winGlass.quad([14.04, fy0, bz + 2.74], [14.04, fy0, bz + 0.26], [14.04, fy1, bz + 0.26], [14.04, fy1, bz + 2.74], [0, 1, 1, 0]);
+        recordInteriorWindows(2);
       }
     }
   }

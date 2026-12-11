@@ -5,12 +5,20 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { bundleGame } from "../engine/tools/bundle-game.ts";
+import { bakeModularMicroTextures } from "./gen-modular-kit.ts";
 
 const require = createRequire(import.meta.url);
 const esbuild = require("../engine/node_modules/esbuild");
 
 const root = resolve(import.meta.dirname, "..");
-const forceBake = process.argv.includes("--bake") || !existsSync(join(root, "clusters/manifest.json")) || !existsSync(join(root, "clusters/pages.bin"));
+if (!existsSync(join(root, "tex/modular-micro-nor.png")) || !existsSync(join(root, "tex/modular-micro-rma.png"))) {
+  bakeModularMicroTextures(root);
+}
+const forceBake =
+  process.argv.includes("--bake") ||
+  !existsSync(join(root, "clusters/manifest.json")) ||
+  !existsSync(join(root, "clusters/pages.bin")) ||
+  !existsSync(join(root, "clusters/tex/jp_apt_cream_5f_diff.jpg"));
 
 if (forceBake) {
   const bakerOut = join(root, "out/bake-nanite.mjs");

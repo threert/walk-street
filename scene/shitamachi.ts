@@ -14,6 +14,7 @@ import { GLTFModel, type MeshStandardMaterial, type Object3D } from "@threert/sc
 import { MaterialBatcher, makeRng, type V3 } from "./builder.ts";
 import type { StreetMaterials } from "./materials.ts";
 import { placeMeshyBuilding, type MeshyBuildingId } from "./meshy-buildings.ts";
+import { recordInteriorWindows } from "./modular-facades.ts";
 import { isClearOfRailway } from "./railway.ts";
 
 /** Precision Japanese Stainless-Steel Cylindrical Water Tank atop an X-braced steel lattice tripod (rewind_f03 centerpiece!). */
@@ -187,7 +188,7 @@ function addKawaraHouse(
   const roof = batch.get(roofMat);
   const ridge = batch.get(M.kawaraRidgeTile);
   const darkW = batch.get(M.darkWood);
-  const glass = batch.get(M.tokyoGlassDark);
+  const glass = batch.get(M.interiorParallaxMidrise);
   const hvac = batch.get(M.tokyoHvacWhite);
 
   const hw = w * 0.5, hd = d * 0.5;
@@ -372,7 +373,7 @@ export function buildShitamachiQuarter(parent: Object3D, M: StreetMaterials) {
   const articulateTerraceBase = (x0: number, x1: number, z0: number, z1: number, roofY: number, trimMat: MeshStandardMaterial) => {
     const trim = batch.get(trimMat);
     const frame = batch.get(M.tokyoDarkTrim);
-    const winG = batch.get(M.upperWindowGlass);
+    const winG = batch.get(M.interiorParallaxMidrise);
     const pipe = batch.get(M.tokyoPipeSilver);
     // Corner vertical drainage downspouts
     pipe.cylinder(x0 - 0.05, 0, z0 + 0.22, 0.035, 0.035, roofY + 0.35, 6);
@@ -393,8 +394,9 @@ export function buildShitamachiQuarter(parent: Object3D, M: StreetMaterials) {
           frame.box(cxW - hw - 0.06, wy1, Math.min(zWall, zWall + dirZ * 0.14), cxW + hw + 0.06, wy1 + 0.08, Math.max(zWall, zWall + dirZ * 0.14), 1);
           trim.chamferBox(cxW - hw - 0.08, wy0 - 0.07, Math.min(zWall, zWall + dirZ * 0.12), cxW + hw + 0.08, wy0 + 0.01, Math.max(zWall, zWall + dirZ * 0.12), 0.01);
           const u0 = ((i + Math.round(fy)) % 4) * 0.25 + 0.01;
-          if (dirZ > 0) winG.quad([cxW - hw, wy0, zG], [cxW + hw, wy0, zG], [cxW + hw, wy1, zG], [cxW - hw, wy1, zG], [u0, 0.04, u0 + 0.23, 0.96]);
-          else winG.quad([cxW + hw, wy0, zG], [cxW - hw, wy0, zG], [cxW - hw, wy1, zG], [cxW + hw, wy1, zG], [u0, 0.04, u0 + 0.23, 0.96]);
+          if (dirZ > 0) winG.quad([cxW - hw, wy0, zG], [cxW + hw, wy0, zG], [cxW + hw, wy1, zG], [cxW - hw, wy1, zG], [0, 1, 1, 0]);
+          else winG.quad([cxW + hw, wy0, zG], [cxW - hw, wy0, zG], [cxW - hw, wy1, zG], [cxW + hw, wy1, zG], [0, 1, 1, 0]);
+          recordInteriorWindows(1);
         }
       }
       // +X rear recessed window bays
@@ -406,7 +408,8 @@ export function buildShitamachiQuarter(parent: Object3D, M: StreetMaterials) {
         const xG = x1 + 0.025;
         frame.box(x1, wy1, czW - hd - 0.06, x1 + 0.14, wy1 + 0.08, czW + hd + 0.06, 1);
         const u0 = ((i + 2) % 4) * 0.25 + 0.01;
-        winG.quad([xG, wy0, czW + hd], [xG, wy0, czW - hd], [xG, wy1, czW - hd], [xG, wy1, czW + hd], [u0, 0.04, u0 + 0.23, 0.96]);
+        winG.quad([xG, wy0, czW + hd], [xG, wy0, czW - hd], [xG, wy1, czW - hd], [xG, wy1, czW + hd], [0, 1, 1, 0]);
+        recordInteriorWindows(1);
       }
     }
   };
@@ -420,7 +423,7 @@ export function buildShitamachiQuarter(parent: Object3D, M: StreetMaterials) {
     const x0 = cx - w * 0.5, x1 = cx + w * 0.5, z0 = cz - d * 0.5, z1 = cz + d * 0.5;
     const wall = batch.get(M.heroConcreteArch);
     const deck = batch.get(M.shitamachiRoofMembrane);
-    const glass = batch.get(M.tokyoGlassDark);
+    const glass = batch.get(M.interiorParallaxMidrise);
     const dark = batch.get(M.tokyoDarkTrim);
 
     wall.box(x0, -0.2, z0, x1, roofY, z1, 2.5);
@@ -461,7 +464,7 @@ export function buildShitamachiQuarter(parent: Object3D, M: StreetMaterials) {
     const x0 = cx - w * 0.5, x1 = cx + w * 0.5, z0 = cz - d * 0.5, z1 = cz + d * 0.5;
     const wall = batch.get(M.heroTileCream);
     const deck = batch.get(M.shitamachiRoofMembrane);
-    const glass = batch.get(M.tokyoGlassDark);
+    const glass = batch.get(M.interiorParallaxMidrise);
     const pent = batch.get(M.penthouseCorrugated);
     const silver = batch.get(M.tokyoPipeSilver);
     const dark = batch.get(M.tokyoDarkTrim);
@@ -506,7 +509,7 @@ export function buildShitamachiQuarter(parent: Object3D, M: StreetMaterials) {
     const x0 = cx - w * 0.5, x1 = cx + w * 0.5, z0 = cz - d * 0.5, z1 = cz + d * 0.5;
     const wall = batch.get(M.heroStuccoRough);
     const deck = batch.get(M.shitamachiRoofMembrane);
-    const glass = batch.get(M.tokyoGlassDark);
+    const glass = batch.get(M.interiorParallaxMidrise);
     const dark = batch.get(M.tokyoDarkTrim);
 
     wall.box(x0, -0.2, z0, x1, roofY, z1, 2.6);

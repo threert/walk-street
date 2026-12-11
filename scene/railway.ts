@@ -23,6 +23,7 @@ import {
 import { MaterialBatcher, MeshBuilder, MultiMatBuilder, makeRng, type V3 } from "./builder.ts";
 import type { StreetMaterials } from "./materials.ts";
 import { placeMeshyBuilding, type MeshyBuildingId } from "./meshy-buildings.ts";
+import { recordInteriorWindows } from "./modular-facades.ts";
 
 // --- Single Source of Truth for Railway Crossing Geometry (shared with shitamachi.ts & skyline.ts) ---
 export const RAIL_CENTER: [number, number] = [182, 56];
@@ -241,7 +242,7 @@ function addJapaneseApartmentBlock(
 
   const wall = batch.get(wallMat);
   const roof = batch.get(M.shitamachiRoofMembrane);
-  const glass = batch.get(M.tokyoGlassDark);
+  const glass = batch.get(M.interiorParallaxMidrise);
   const dark = batch.get(M.tokyoDarkTrim);
   const silver = batch.get(M.tokyoPipeSilver);
   const hvac = batch.get(M.tokyoHvacWhite);
@@ -276,6 +277,7 @@ function addJapaneseApartmentBlock(
       orientedBox(glass, origin, dir, right, s0, s1, fy + 0.12, fy + 2.15, hd - 0.06, hd + 0.05, 1);
       // Small side/back punched windows
       orientedBox(glass, origin, dir, right, s0 + 0.2, s1 - 0.2, fy + 0.85, fy + 2.05, -hd - 0.05, -hd + 0.06, 1);
+      recordInteriorWindows(2);
     }
     // Side corridor windows on ±s flanks
     const sBays = Math.max(1, Math.floor(d / 3.8));

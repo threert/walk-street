@@ -15,6 +15,8 @@ import {
   facadeWindows,
   type FacadeWindows,
 } from "@threert/scene";
+import { InteriorParallaxMaterial } from "./interior-parallax.ts";
+import { createModularFacadeMaterials, type ModularFacadeMaterials } from "./modular-facades.ts";
 
 const texCache = new Map<string, Texture>();
 const px = (r: number, g: number, b: number) => new Uint8Array([r, g, b, 255]);
@@ -1415,7 +1417,7 @@ const WALK_HERO_BRICK = new MaterialFunction("walk_hero_brick", {
   `,
 });
 
-export interface StreetMaterials {
+export interface StreetMaterials extends ModularFacadeMaterials {
   // Ground
   asphalt: MeshStandardMaterial;
   sidewalk: MeshStandardMaterial;
@@ -1452,8 +1454,11 @@ export interface StreetMaterials {
   canvasCream: MeshStandardMaterial;
   canvasTeal: MeshStandardMaterial;
   canvasBurgundy: MeshStandardMaterial;
-  // 3D Recessed Upper Window Glass
+  // 3D Recessed Upper Window Glass & WGSL Ray-Box 3D Interior Parallax Windows
   upperWindowGlass: MeshStandardMaterial;
+  interiorParallaxHero: InteriorParallaxMaterial;
+  interiorParallaxOffice: InteriorParallaxMaterial;
+  interiorParallaxMidrise: InteriorParallaxMaterial;
   // Botanical Foliage & Bark
   foliageCard: MeshStandardMaterial;
   bark: SurfaceMaterial;
@@ -1518,8 +1523,17 @@ export interface StreetMaterials {
   mtFujiMat: MeshStandardMaterial;
   tokyoAvenueMat: MeshStandardMaterial;
   farSprawlMat: MeshStandardMaterial;
+  // Meshy PBR Tokyo Architectural Archetype Materials (shared across L0..L4 QEM LOD levels)
+  meshy_jp_apt_cream_5f: SurfaceMaterial;
+  meshy_jp_apt_brick_6f: SurfaceMaterial;
+  meshy_jp_apt_grey_7f: SurfaceMaterial;
+  meshy_jp_office_midrise_8f: SurfaceMaterial;
+  meshy_jp_commercial_back_4f: SurfaceMaterial;
+  meshy_jp_machiya_alley_3f: SurfaceMaterial;
+  meshy_jp_house_kawara_2f_a: SurfaceMaterial;
+  meshy_jp_house_kawara_2f_b: SurfaceMaterial;
   // Tracked groups + dynamic shader updaters
-  facadeMats: SurfaceMaterial[];
+  facadeMats: MeshStandardMaterial[];
   nightSignMats: MeshStandardMaterial[];
   interiorEmitMats: MeshStandardMaterial[];
   lampEmitMats: MeshStandardMaterial[];
@@ -1681,6 +1695,60 @@ export function createStreetMaterials(): StreetMaterials {
   // 3D Recessed Upper Window Glass (sky reflection + interior curtains/blinds!)
   const upperWindowGlass = new MeshStandardMaterial({ name: "upperWindowGlass" });
   upperWindowGlass.shader = WALK_WINDOW_GLASS.with({ InteriorNits: 48, NightNits: 0 }, { IntTex: winIntTex });
+
+  // M2: True WGSL Ray-Box 3D Interior Parallax Window Materials (Hero 3D Casements, T-Junction Office Tower, Corridor Mid-Rises)
+  const interiorParallaxHero = new InteriorParallaxMaterial({
+    name: "interiorParallaxHero",
+    roomWidth: 2.35,
+    roomHeight: 3.15,
+    roomDepth: 3.4,
+    groundOffset: 3.90,
+    litFraction: 0.30,
+    nightNits: 95,
+    dayAmbientNits: 75,
+    seed: 1.7,
+    perimeterGasket: true,
+    blindChance: 0.44,
+    warmBias: 0.68,
+    roughness: 0.026,
+    specular: 0.80,
+  });
+  const interiorParallaxOffice = new InteriorParallaxMaterial({
+    name: "interiorParallaxOffice",
+    roomWidth: 3.0,
+    roomHeight: 3.45,
+    roomDepth: 3.85,
+    groundOffset: 5.20,
+    litFraction: 0.34,
+    nightNits: 105,
+    dayAmbientNits: 80,
+    seed: 4.3,
+    perimeterGasket: true,
+    blindChance: 0.50,
+    warmBias: 0.34,
+    roughness: 0.024,
+    specular: 0.84,
+  });
+  const interiorParallaxMidrise = new InteriorParallaxMaterial({
+    name: "interiorParallaxMidrise",
+    roomWidth: 3.1,
+    roomHeight: 3.35,
+    roomDepth: 3.55,
+    groundOffset: 0.0,
+    litFraction: 0.28,
+    nightNits: 90,
+    dayAmbientNits: 65,
+    seed: 8.9,
+    perimeterGasket: false,
+    blindChance: 0.48,
+    warmBias: 0.54,
+    roughness: 0.028,
+    specular: 0.80,
+    emitterSampling: false,
+  });
+
+  // M2: Sub-Millimeter (0.430 mm/px) Modular Tokyo Facade Kit Materials
+  const modKit = createModularFacadeMaterials(phTex);
 
   // Alpha-Cutout Backlit Botanical Foliage Card (zelkova leaf boughs)
   const foliageCard = new MeshStandardMaterial({ name: "foliageCard", alphaTest: 0.42, side: "double" });
@@ -1938,6 +2006,29 @@ export function createStreetMaterials(): StreetMaterials {
   const broadcastRed = new MeshStandardMaterial({ name: "broadcastRed", color: 0xc83a2b, roughness: 0.48, metalness: 0.42 });
   const broadcastWhite = new MeshStandardMaterial({ name: "broadcastWhite", color: 0xe6e4de, roughness: 0.48, metalness: 0.35 });
 
+  // Meshy 1K PBR Tokyo Architectural Materials (shared across all QEM DAG LOD levels in clusters/pages.bin)
+  const makeMeshyBldgMat = (id: string) => {
+    const mrTex = new Texture(`clusters/tex/${id}_mr.jpg`, "linear");
+    return new SurfaceMaterial({
+      name: `meshy_${id}`,
+      map: new Texture(`clusters/tex/${id}_diff.jpg`, "srgb"),
+      roughnessMap: mrTex,
+      metalnessMap: mrTex,
+      normalMap: new Texture(`clusters/tex/${id}_nor.jpg`, "linear"),
+      roughness: 1.0,
+      metalness: 1.0,
+      wet: 0.32,
+    });
+  };
+  const meshy_jp_apt_cream_5f = makeMeshyBldgMat("jp_apt_cream_5f");
+  const meshy_jp_apt_brick_6f = makeMeshyBldgMat("jp_apt_brick_6f");
+  const meshy_jp_apt_grey_7f = makeMeshyBldgMat("jp_apt_grey_7f");
+  const meshy_jp_office_midrise_8f = makeMeshyBldgMat("jp_office_midrise_8f");
+  const meshy_jp_commercial_back_4f = makeMeshyBldgMat("jp_commercial_back_4f");
+  const meshy_jp_machiya_alley_3f = makeMeshyBldgMat("jp_machiya_alley_3f");
+  const meshy_jp_house_kawara_2f_a = makeMeshyBldgMat("jp_house_kawara_2f_a");
+  const meshy_jp_house_kawara_2f_b = makeMeshyBldgMat("jp_house_kawara_2f_b");
+
   const updateDaylightShaders = (
     sunDir: [number, number, number],
     leafBacklit: number,
@@ -1950,6 +2041,26 @@ export function createStreetMaterials(): StreetMaterials {
     canvasTeal.shader = WALK_CANVAS.with({ Tint: [0.24, 0.38, 0.34, 1], BacklitNits: canvasBacklit * 0.45 });
     canvasBurgundy.shader = WALK_CANVAS.with({ Tint: [0.46, 0.17, 0.18, 1], BacklitNits: canvasBacklit * 0.45 });
     upperWindowGlass.shader = WALK_WINDOW_GLASS.with({ InteriorNits: winDayNits, NightNits: winNightNits }, { IntTex: winIntTex });
+    const isNightOrDusk = winNightNits > 0.5;
+    const isDusk = winNightNits > 21.5;
+    const ipLitFrac = isNightOrDusk ? (isDusk ? 0.78 : 0.70) : winDayNits < 80 ? 0.32 : 0.16;
+    const ipNightNits = isNightOrDusk ? winNightNits * 2.55 : winDayNits < 80 ? 92 : 65;
+    const ipDayNits = isNightOrDusk ? 4.5 : winDayNits * 1.15;
+    interiorParallaxHero.set({
+      litFraction: ipLitFrac,
+      nightNits: ipNightNits,
+      dayAmbientNits: ipDayNits,
+    });
+    interiorParallaxOffice.set({
+      litFraction: Math.min(0.86, ipLitFrac + 0.06),
+      nightNits: ipNightNits * 1.08,
+      dayAmbientNits: ipDayNits * 1.05,
+    });
+    interiorParallaxMidrise.set({
+      litFraction: ipLitFrac,
+      nightNits: ipNightNits * 0.96,
+      dayAmbientNits: ipDayNits * 0.95,
+    });
     skyGlassBlue.shader = TOKYO_CITY_SURFACE.with({ ColA: [0.058, 0.072, 0.090, 1], ColB: [0.005, 0.013, 0.022, 1], Grid: [3.7, 1.65, 0.14, 0.048], Extra: [14, 0.80, winNightNits * 1.4, 0] });
     skyGlassSilver.shader = TOKYO_CITY_SURFACE.with({ ColA: [0.165, 0.175, 0.188, 1], ColB: [0.008, 0.017, 0.028, 1], Grid: [3.6, 1.55, 0.18, 0.065], Extra: [15, 0.72, winNightNits * 1.4, 0] });
     skyGlassEmerald.shader = TOKYO_CITY_SURFACE.with({ ColA: [0.040, 0.046, 0.048, 1], ColB: [0.004, 0.009, 0.011, 1], Grid: [3.6, 1.70, 0.14, 0.045], Extra: [12, 0.78, winNightNits * 1.4, 0] });
@@ -1965,6 +2076,8 @@ export function createStreetMaterials(): StreetMaterials {
     heroBrickWarm, heroBrickDark, heroStuccoRough, heroTileCream, heroConcreteArch,
     cedarWood, darkWood, roofTile, shutterMetal, plasterTrim, concreteTrim,
     canvasCream, canvasTeal, canvasBurgundy, upperWindowGlass,
+    interiorParallaxHero, interiorParallaxOffice, interiorParallaxMidrise,
+    ...modKit,
     foliageCard, bark, soil, fallenLeafMats, leafMats,
     darkIron, castIronWeathered, rustBoltSteel, anodizedBronze, brushedSteel, warmBrass, shopGlass, darkFrame, interiorWood, interiorPlaster,
     atlasMatte, atlasFabric, atlasSignLit, atlasInteriorLit, atlasVendingLit, atlasLanternWarm, atlasLanternRed,
@@ -1983,7 +2096,12 @@ export function createStreetMaterials(): StreetMaterials {
     railwayFenceGreen, stationCanopyMetal,
     trainSilver, trainBurgundy, trainBlue, trainGlass, trainHeadlight, trainTaillight,
     broadcastRed, broadcastWhite,
-    facadeMats: [brickWarm, brickDark, brickWhite, tileCream, tileSlate, concreteArch, plasterBeige, stuccoWhite, claddingDark],
+    meshy_jp_apt_cream_5f, meshy_jp_apt_brick_6f, meshy_jp_apt_grey_7f, meshy_jp_office_midrise_8f,
+    meshy_jp_commercial_back_4f, meshy_jp_machiya_alley_3f, meshy_jp_house_kawara_2f_a, meshy_jp_house_kawara_2f_b,
+    facadeMats: [
+      brickWarm, brickDark, brickWhite, tileCream, tileSlate, concreteArch, plasterBeige, stuccoWhite, claddingDark,
+      interiorParallaxHero, interiorParallaxOffice, interiorParallaxMidrise,
+    ],
     nightSignMats: [atlasSignLit, atlasLanternWarm, atlasLanternRed, atlasVendingLit],
     interiorEmitMats: [atlasInteriorLit, cafePendant, warmBulb],
     lampEmitMats: [streetLampGlobe],

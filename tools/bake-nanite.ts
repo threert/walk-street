@@ -1,12 +1,15 @@
-// Offline Nanite-style Hierarchical Cluster-DAG Partitioner & Binary Page Compiler for WalkRT.
+// Offline Nanite-style Locked-Boundary QEM Meshlet-DAG & Binary Page Compiler for WalkRT.
 //
 // Compiles the unified 4-zone Tokyo world into:
-//   - `clusters/manifest.json`: 4-tier monotonic Cluster DAG (bounding spheres, parent->child error bounds,
-//     material keys, byte ranges, GLTFModel leaf nodes, instanced clusters, and physical light fixtures)
+//   - `clusters/manifest.json`: Multi-level (L0..L4, 5-level) Locked-Boundary Garland–Heckbert QEM Meshlet DAG
+//     (enclosing bounding spheres, monotonic parent->child error bounds, QEM atomic cut groups, material keys,
+//     byte ranges, instanced QEM architectural cohorts, GLTFModel hero prop leaves, and physical light fixtures)
 //   - `clusters/pages.bin`: 4-byte-aligned raw Float32/Uint32 meshlet & instanced geometry buffers streamed
-//     out-of-core at runtime via ThreeRT's `readAsset("clusters/pages.bin", byteOffset, byteLength)`
+//     out-of-core at runtime via ThreeRT's `readAsset("clusters/pages.bin", byteOffset, byteLength)` and
+//     dynamically reclaimed by the Fixed-Budget LRU GPU BLAS Cache Pool
+//   - `clusters/tex/jp_*_{diff,mr,nor}.jpg`: Shared 1K PBR texture maps extracted once per Meshy building archetype
 
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import {
   GLTFModel,
@@ -29,11 +32,14 @@ import {
   roadCrownY,
 } from "../scene/buildings.ts";
 import { buildSplineExpressway } from "../scene/living.ts";
-import { createStreetMaterials, type StreetMaterials } from "../scene/materials.ts";
+import { createStreetMaterials } from "../scene/materials.ts";
+import type { MeshyBuildingId } from "../scene/meshy-buildings.ts";
+import { getModularKitStats, recordInteriorWindows, resetModularKitStats } from "../scene/modular-facades.ts";
 import type {
   NaniteClusterNode,
   NaniteLightSpec,
   NaniteManifest,
+  NaniteQemGroupSpec,
 } from "../scene/nanite-dag.ts";
 import {
   add3DHeroBrickPavers,
@@ -57,164 +63,41 @@ import {
 import { buildRailwayJunction } from "../scene/railway.ts";
 import { buildShitamachiQuarter } from "../scene/shitamachi.ts";
 import { buildShinjukuSkyline } from "../scene/skyline.ts";
+import {
+  buildMeshletQemDag,
+  computeBoundingSphere,
+  mergeEnclosingSpheres,
+  parseGlbAsset,
+  partitionIntoMeshlets,
+  qemSimplifyMesh,
+  type QemInputMesh,
+} from "./qem-simplify.ts";
 
-const MAX_MESHLET_TRIS = 2048;
+const TARGET_MESHLET_TRIS = 280;
+const MAX_MESHLET_TRIS = 512;
 
-interface RawMeshlet {
-  positions: Float32Array;
-  normals: Float32Array;
-  uvs: Float32Array;
-  index: Uint32Array;
-  sphere: [number, number, number, number];
-  triCount: number;
-  vertCount: number;
-}
+const MESHY_BUILDING_IDS = new Set<string>([
+  "jp_apt_cream_5f",
+  "jp_apt_brick_6f",
+  "jp_apt_grey_7f",
+  "jp_office_midrise_8f",
+  "jp_commercial_back_4f",
+  "jp_machiya_alley_3f",
+  "jp_house_kawara_2f_a",
+  "jp_house_kawara_2f_b",
+]);
 
-function computeSphereFromPositions(pos: Float32Array): [number, number, number, number] {
-  const n = pos.length / 3;
-  if (n === 0) return [0, 0, 0, 0.1];
-  let minX = Infinity, minY = Infinity, minZ = Infinity;
-  let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
-  for (let i = 0; i < pos.length; i += 3) {
-    const x = pos[i], y = pos[i + 1], z = pos[i + 2];
-    if (x < minX) minX = x; if (x > maxX) maxX = x;
-    if (y < minY) minY = y; if (y > maxY) maxY = y;
-    if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
-  }
-  const cx = (minX + maxX) * 0.5;
-  const cy = (minY + maxY) * 0.5;
-  const cz = (minZ + maxZ) * 0.5;
-  let maxR2 = 0.01;
-  for (let i = 0; i < pos.length; i += 3) {
-    const dx = pos[i] - cx, dy = pos[i + 1] - cy, dz = pos[i + 2] - cz;
-    const r2 = dx * dx + dy * dy + dz * dz;
-    if (r2 > maxR2) maxR2 = r2;
-  }
-  return [
-    +cx.toFixed(3),
-    +cy.toFixed(3),
-    +cz.toFixed(3),
-    +Math.sqrt(maxR2).toFixed(3),
-  ];
-}
-
-/** Recursively splits an arbitrary triangle BufferGeometry along longest AABB axis into compact spatial meshlets. */
-function splitGeometryIntoMeshlets(geo: BufferGeometry, maxTris = MAX_MESHLET_TRIS): RawMeshlet[] {
-  const pos = geo.positions;
-  const nrm = geo.normals;
-  const uvs = geo.uvs;
-  const rawIdx = geo.index;
-  if (!pos || pos.length === 0) return [];
-
-  const triCount = rawIdx ? (rawIdx.length / 3) | 0 : (pos.length / 9) | 0;
-  if (triCount === 0) return [];
-
-  const idx = rawIdx
-    ? rawIdx instanceof Uint32Array ? rawIdx : new Uint32Array(rawIdx)
-    : Uint32Array.from({ length: triCount * 3 }, (_, k) => k);
-
-  const centroids = new Float32Array(triCount * 3);
-  for (let t = 0; t < triCount; t++) {
-    const i0 = idx[t * 3] * 3, i1 = idx[t * 3 + 1] * 3, i2 = idx[t * 3 + 2] * 3;
-    centroids[t * 3 + 0] = (pos[i0] + pos[i1] + pos[i2]) / 3;
-    centroids[t * 3 + 1] = (pos[i0 + 1] + pos[i1 + 1] + pos[i2 + 1]) / 3;
-    centroids[t * 3 + 2] = (pos[i0 + 2] + pos[i1 + 2] + pos[i2 + 2]) / 3;
-  }
-
-  const triIds = Array.from({ length: triCount }, (_, t) => t);
-  const out: RawMeshlet[] = [];
-
-  const emitSubset = (subset: number[]) => {
-    const remap = new Map<number, number>();
-    const pOut: number[] = [];
-    const nOut: number[] = [];
-    const uOut: number[] = [];
-    const iOut = new Uint32Array(subset.length * 3);
-    let nextV = 0;
-
-    for (let s = 0; s < subset.length; s++) {
-      const t = subset[s];
-      for (let k = 0; k < 3; k++) {
-        const oldV = idx[t * 3 + k];
-        let nv = remap.get(oldV);
-        if (nv === undefined) {
-          nv = nextV++;
-          remap.set(oldV, nv);
-          pOut.push(pos[oldV * 3], pos[oldV * 3 + 1], pos[oldV * 3 + 2]);
-          if (nrm && nrm.length > oldV * 3 + 2) {
-            nOut.push(nrm[oldV * 3], nrm[oldV * 3 + 1], nrm[oldV * 3 + 2]);
-          } else {
-            nOut.push(0, 1, 0);
-          }
-          if (uvs && uvs.length > oldV * 2 + 1) {
-            uOut.push(uvs[oldV * 2], uvs[oldV * 2 + 1]);
-          } else {
-            uOut.push(0, 0);
-          }
-        }
-        iOut[s * 3 + k] = nv;
-      }
-    }
-
-    const posArr = new Float32Array(pOut);
-    out.push({
-      positions: posArr,
-      normals: new Float32Array(nOut),
-      uvs: new Float32Array(uOut),
-      index: iOut,
-      sphere: computeSphereFromPositions(posArr),
-      triCount: subset.length,
-      vertCount: nextV,
-    });
-  };
-
-  const recurse = (subset: number[]) => {
-    if (subset.length <= maxTris) {
-      emitSubset(subset);
-      return;
-    }
-    let minX = Infinity, minY = Infinity, minZ = Infinity;
-    let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
-    for (const t of subset) {
-      const cx = centroids[t * 3], cy = centroids[t * 3 + 1], cz = centroids[t * 3 + 2];
-      if (cx < minX) minX = cx; if (cx > maxX) maxX = cx;
-      if (cy < minY) minY = cy; if (cy > maxY) maxY = cy;
-      if (cz < minZ) minZ = cz; if (cz > maxZ) maxZ = cz;
-    }
-    const dx = maxX - minX, dy = maxY - minY, dz = maxZ - minZ;
-    const axis = dx >= dy && dx >= dz ? 0 : dz >= dy ? 2 : 1;
-    subset.sort((a, b) => centroids[a * 3 + axis] - centroids[b * 3 + axis]);
-    const mid = subset.length >> 1;
-    recurse(subset.slice(0, mid));
-    recurse(subset.slice(mid));
-  };
-
-  recurse(triIds);
-  return out;
-}
-
-/** Builds a lightweight watertight coarse envelope for Aoyama-Koji (Tier-3 macro parent of Tier-2 hero buildings). */
-function buildCoarseAoyamaProxy(M: StreetMaterials): Group {
-  const root = new Group();
-  const batch = new MaterialBatcher();
-  batch.get(M.asphalt).box(-45.8, -0.15, -51.8, 45.8, 0.01, 51.8, 3);
-  batch.get(M.sidewalk).box(-6.15, 0.0, -42.0, -2.85, 0.15, 42.0, 2);
-  batch.get(M.sidewalk).box(2.85, 0.0, -42.0, 6.15, 0.15, 42.0, 2);
-  const roof = batch.get(M.shitamachiRoofMembrane);
-  for (const b of BUILDINGS) {
-    const h = b.floors * b.floorH + 0.55;
-    const x0 = b.side === "west" ? -6.1 - b.depth : 6.1;
-    const x1 = b.side === "west" ? -6.1 : 6.1 + b.depth;
-    const wall = batch.get(M[b.facade] as MeshStandardMaterial);
-    wall.box(x0, 0.15, b.z0, x1, h, b.z1, 3);
-    roof.box(x0 + 0.2, h, b.z0 + 0.2, x1 - 0.2, h + 0.12, b.z1 - 0.2, 3);
-  }
-  batch.flushInto(root, "aoyama_coarse_hull");
-  return root;
+interface CollectedMeshyPlacement {
+  archId: MeshyBuildingId;
+  tier: 0 | 1 | 2 | 3;
+  matrix: Float32Array;
+  pos: V3;
+  maxScale: number;
 }
 
 export function bakeNaniteToDisk(rootDir: string) {
   const t0 = performance.now();
+  resetModularKitStats();
   const M = createStreetMaterials();
 
   // Map MeshStandardMaterial instance -> property key on StreetMaterials
@@ -224,7 +107,7 @@ export function bakeNaniteToDisk(rootDir: string) {
       matToKey.set(v as MeshStandardMaterial, k);
     } else if (Array.isArray(v)) {
       v.forEach((item, idx) => {
-        if (item && typeof item === "object" && "isMaterial" in item) {
+        if (item && typeof item === "object" && "isMaterial" in item && !matToKey.has(item as MeshStandardMaterial)) {
           matToKey.set(item as MeshStandardMaterial, `${k}_${idx}`);
         }
       });
@@ -233,11 +116,18 @@ export function bakeNaniteToDisk(rootDir: string) {
   const facadeSet = new Set<MeshStandardMaterial>(M.facadeMats);
 
   const nodes: NaniteClusterNode[] = [];
+  const qemGroups: NaniteQemGroupSpec[] = [];
   const lights: NaniteLightSpec[] = [];
+  const meshyPlacements: CollectedMeshyPlacement[] = [];
   const pageChunks: Buffer[] = [];
+
   let pageByteOffset = 0;
   let nextNodeId = 1;
-  let totalVirtualTris = 0;
+  let nextQemGroupId = 1;
+  let leafVirtualTris = 0;
+  let dagHierarchyTris = 0;
+  let maxQemLevels = 1;
+  let totalLockedBoundaryEdges = 0;
 
   const appendAligned = (buf: Buffer): { offset: number; length: number } => {
     const offset = pageByteOffset;
@@ -252,7 +142,7 @@ export function bakeNaniteToDisk(rootDir: string) {
   const f32Buf = (a: Float32Array) => Buffer.from(a.buffer, a.byteOffset, a.byteLength);
   const u32Buf = (a: Uint32Array) => Buffer.from(a.buffer, a.byteOffset, a.byteLength);
 
-  /** Traverses an Object3D subtree, splits meshes into spatial meshlets, and appends nodes to the DAG. */
+  /** Traverses an Object3D subtree, builds Locked-Boundary QEM Meshlet DAGs on meshes, and appends nodes. */
   const ingestSubtree = (
     container: Object3D,
     opts: {
@@ -261,39 +151,39 @@ export function bakeNaniteToDisk(rootDir: string) {
       parentError: number;
       selfError: number;
       prefix: string;
-      maxTris?: number;
+      enableQemDag?: boolean;
+      pinRoots?: boolean;
     },
   ): number[] => {
+    container.updateWorldMatrix(true, true);
     const addedIds: number[] = [];
+    const enableQem = opts.enableQemDag ?? true;
+
     const visit = (obj: Object3D) => {
       if (obj.movable) return; // Skip dynamic animated trains / vehicles / walkers
+
       if (obj instanceof InstancedMesh) {
         const geo = obj.geometry as BufferGeometry;
         const pos = geo.positions!;
-        const nrm = geo.normals ?? new Float32Array(pos.length);
-        const uvs = geo.uvs ?? new Float32Array((pos.length / 3) * 2);
+        const nrm = geo.normals.length === pos.length ? geo.normals : new Float32Array(pos.length);
+        const uvs = geo.uvs.length === (pos.length / 3) * 2 ? geo.uvs : new Float32Array((pos.length / 3) * 2);
         const rawIdx = geo.index;
-        const idx = rawIdx
+        const idx = rawIdx && rawIdx.length > 0
           ? rawIdx instanceof Uint32Array ? rawIdx : new Uint32Array(rawIdx)
-          : Uint32Array.from({ length: pos.length / 3 }, (_, k) => k);
+          : Uint32Array.from({ length: (pos.length / 3) | 0 }, (_, k) => k);
         const cnt = obj.count;
         const matArr = obj.instanceMatrix.array as Float32Array;
         const hasColor = Boolean(obj.instanceColor);
-        const bufs = [
-          f32Buf(pos),
-          f32Buf(nrm),
-          f32Buf(uvs),
-          u32Buf(idx),
-          f32Buf(matArr.subarray(0, cnt * 16)),
-        ];
-        if (hasColor && obj.instanceColor) {
-          bufs.push(f32Buf((obj.instanceColor.array as Float32Array).subarray(0, cnt * 3)));
-        }
-        const packed = Buffer.concat(bufs);
-        const { offset, length } = appendAligned(packed);
 
-        // Compute instance bounding sphere from instance translations + base mesh radius
-        const baseSphere = computeSphereFromPositions(pos);
+        const matKey = matToKey.get(obj.material);
+        if (!matKey) throw new Error(`Unmapped InstancedMesh material: ${obj.material?.name}`);
+        if (matKey.startsWith("interiorParallax") && cnt > 1) {
+          const instBaseTris = (idx.length / 3) | 0;
+          const winsPerArchetype = Math.max(1, Math.round(instBaseTris / 12));
+          recordInteriorWindows(winsPerArchetype * (cnt - 1));
+        }
+
+        const baseSphere = computeBoundingSphere(pos);
         let minX = Infinity, minY = Infinity, minZ = Infinity;
         let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
         for (let i = 0; i < cnt; i++) {
@@ -308,22 +198,125 @@ export function bakeNaniteToDisk(rootDir: string) {
           const d = Math.hypot(matArr[i * 16 + 12] - cx, matArr[i * 16 + 13] - cy, matArr[i * 16 + 14] - cz) + baseSphere[3] * 2;
           if (d > maxR) maxR = d;
         }
-        const triCount = ((idx.length / 3) | 0) * cnt;
-        const matKey = matToKey.get(obj.material);
-        if (!matKey) throw new Error(`Unmapped InstancedMesh material: ${obj.material?.name}`);
+        const instSphere: [number, number, number, number] = [+cx.toFixed(2), +cy.toFixed(2), +cz.toFixed(2), +maxR.toFixed(2)];
+        const baseTris = (idx.length / 3) | 0;
+
+        // If repeated instanced base geometry has >= 96 triangles, bake a multi-level QEM simplified instanced chain!
+        if (enableQem && baseTris >= 96 && cnt >= 8) {
+          const l0: QemInputMesh = { positions: pos, normals: nrm, uvs, index: idx };
+          const s1 = qemSimplifyMesh(l0, 0.50, { lockOpenBoundary: true, minTriangles: 16 });
+          const s2 = qemSimplifyMesh(s1.mesh, 0.50, { lockOpenBoundary: true, minTriangles: 12 });
+          totalLockedBoundaryEdges += s1.lockedBoundaryEdges + s2.lockedBoundaryEdges;
+          const chain: { mesh: QemInputMesh; err: number }[] = [
+            { mesh: l0, err: 0 },
+          ];
+          if (s1.finalTris < baseTris * 0.85) {
+            const e1 = Math.max(0.035, s1.errorMetres);
+            chain.push({ mesh: s1.mesh, err: +e1.toFixed(4) });
+            if (s2.finalTris < s1.finalTris * 0.85) {
+              const e2 = Math.max(e1 * 2.2, e1 + s2.errorMetres, 0.12);
+              chain.push({ mesh: s2.mesh, err: +e2.toFixed(4) });
+            }
+          }
+          if (chain.length >= 2) {
+            maxQemLevels = Math.max(maxQemLevels, chain.length);
+            const levelNodeIds: number[] = [];
+            for (let lv = 0; lv < chain.length; lv++) {
+              const cm = chain[lv].mesh;
+              const bufs = [
+                f32Buf(cm.positions),
+                f32Buf(cm.normals),
+                f32Buf(cm.uvs),
+                u32Buf(cm.index),
+                f32Buf(matArr.subarray(0, cnt * 16)),
+              ];
+              if (hasColor && obj.instanceColor) {
+                bufs.push(f32Buf((obj.instanceColor.array as Float32Array).subarray(0, cnt * 3)));
+              }
+              const { offset, length } = appendAligned(Buffer.concat(bufs));
+              const id = nextNodeId++;
+              const isTop = lv === chain.length - 1;
+              const triCount = ((cm.index.length / 3) | 0) * cnt;
+              nodes.push({
+                id,
+                kind: "instanced",
+                name: `${opts.prefix}_inst_l${lv}_${id}`,
+                tier: opts.tier,
+                qemLevel: lv,
+                isRoot: isTop,
+                parentId: opts.parentId,
+                childrenIds: [],
+                parentGroupId: null,
+                childGroupId: null,
+                matKey,
+                sphere: instSphere,
+                parentSphere: instSphere,
+                selfSphere: instSphere,
+                parentError: isTop ? 1e9 : chain[lv + 1].err,
+                selfError: chain[lv].err,
+                vertCount: (cm.positions.length / 3) | 0,
+                idxCount: cm.index.length,
+                instanceCount: cnt,
+                hasColor,
+                triCount,
+                byteOffset: offset,
+                byteLength: length,
+              });
+              dagHierarchyTris += triCount;
+              if (lv === 0) leafVirtualTris += triCount;
+              levelNodeIds.push(id);
+              addedIds.push(id);
+            }
+            for (let lv = 0; lv < chain.length - 1; lv++) {
+              const gid = nextQemGroupId++;
+              const childId = levelNodeIds[lv];
+              const parentId = levelNodeIds[lv + 1];
+              const cNode = nodes.find((n) => n.id === childId) as NaniteClusterNode & { parentGroupId?: number | null };
+              const pNode = nodes.find((n) => n.id === parentId) as NaniteClusterNode & { childGroupId?: number | null };
+              cNode.parentGroupId = gid;
+              pNode.childGroupId = gid;
+              qemGroups.push({
+                id: gid,
+                level: lv,
+                parentNodeIds: [parentId],
+                childNodeIds: [childId],
+                sphere: instSphere,
+                errorMetres: chain[lv + 1].err,
+                lockedBoundaryEdges: s1.lockedBoundaryEdges,
+              });
+            }
+            return;
+          }
+        }
+
+        const bufs = [
+          f32Buf(pos),
+          f32Buf(nrm),
+          f32Buf(uvs),
+          u32Buf(idx),
+          f32Buf(matArr.subarray(0, cnt * 16)),
+        ];
+        if (hasColor && obj.instanceColor) {
+          bufs.push(f32Buf((obj.instanceColor.array as Float32Array).subarray(0, cnt * 3)));
+        }
+        const { offset, length } = appendAligned(Buffer.concat(bufs));
+        const triCount = baseTris * cnt;
         const id = nextNodeId++;
+        const soloInstErr =
+          opts.parentId !== null ? opts.parentError : opts.tier === 3 ? 1e9 : opts.tier === 2 ? 0.55 : opts.parentError;
         nodes.push({
           id,
           kind: "instanced",
           name: `${opts.prefix}_inst_${id}`,
           tier: opts.tier,
+          isRoot: opts.tier === 3 || opts.parentId !== null,
           parentId: opts.parentId,
           childrenIds: [],
           matKey,
-          sphere: [+cx.toFixed(2), +cy.toFixed(2), +cz.toFixed(2), +maxR.toFixed(2)],
-          parentError: opts.parentError,
+          sphere: instSphere,
+          parentError: soloInstErr,
           selfError: opts.selfError,
-          vertCount: pos.length / 3,
+          vertCount: (pos.length / 3) | 0,
           idxCount: idx.length,
           instanceCount: cnt,
           hasColor,
@@ -331,7 +324,8 @@ export function bakeNaniteToDisk(rootDir: string) {
           byteOffset: offset,
           byteLength: length,
         });
-        totalVirtualTris += triCount;
+        dagHierarchyTris += triCount;
+        leafVirtualTris += triCount;
         addedIds.push(id);
         return;
       }
@@ -340,9 +334,129 @@ export function bakeNaniteToDisk(rootDir: string) {
         const matKey = matToKey.get(obj.material);
         if (!matKey) throw new Error(`Unmapped Mesh material: ${obj.material?.name}`);
         const isFacade = facadeSet.has(obj.material);
-        const meshlets = splitGeometryIntoMeshlets(obj.geometry as BufferGeometry, opts.maxTris ?? MAX_MESHLET_TRIS);
-        for (let mi = 0; mi < meshlets.length; mi++) {
-          const ml = meshlets[mi];
+        const geo = obj.geometry as BufferGeometry;
+        const pos = geo.positions;
+        if (!pos || pos.length === 0) return;
+
+        // Transform vertices into world space if Mesh has non-identity parent/local transform
+        const mEl = obj.matrixWorld.elements;
+        const isIdent =
+          Math.abs(mEl[0] - 1) < 1e-6 && Math.abs(mEl[5] - 1) < 1e-6 && Math.abs(mEl[10] - 1) < 1e-6 &&
+          Math.abs(mEl[12]) < 1e-6 && Math.abs(mEl[13]) < 1e-6 && Math.abs(mEl[14]) < 1e-6 &&
+          Math.abs(mEl[1]) < 1e-6 && Math.abs(mEl[2]) < 1e-6 && Math.abs(mEl[4]) < 1e-6;
+
+        const vc = (pos.length / 3) | 0;
+        const wPos = isIdent ? pos : new Float32Array(pos.length);
+        const rawNrm = geo.normals.length === pos.length ? geo.normals : new Float32Array(pos.length);
+        const wNrm = isIdent ? rawNrm : new Float32Array(pos.length);
+        if (!isIdent) {
+          for (let v = 0; v < vc; v++) {
+            const x = pos[v * 3], y = pos[v * 3 + 1], z = pos[v * 3 + 2];
+            wPos[v * 3] = mEl[0] * x + mEl[4] * y + mEl[8] * z + mEl[12];
+            wPos[v * 3 + 1] = mEl[1] * x + mEl[5] * y + mEl[9] * z + mEl[13];
+            wPos[v * 3 + 2] = mEl[2] * x + mEl[6] * y + mEl[10] * z + mEl[14];
+            const nx = rawNrm[v * 3], ny = rawNrm[v * 3 + 1], nz = rawNrm[v * 3 + 2];
+            const rx = mEl[0] * nx + mEl[4] * ny + mEl[8] * nz;
+            const ry = mEl[1] * nx + mEl[5] * ny + mEl[9] * nz;
+            const rz = mEl[2] * nx + mEl[6] * ny + mEl[10] * nz;
+            const rl = Math.hypot(rx, ry, rz) || 1;
+            wNrm[v * 3] = rx / rl;
+            wNrm[v * 3 + 1] = ry / rl;
+            wNrm[v * 3 + 2] = rz / rl;
+          }
+        }
+        const uvs = geo.uvs.length === vc * 2 ? geo.uvs : new Float32Array(vc * 2);
+        const rawIdx = geo.index;
+        const idx = rawIdx && rawIdx.length > 0
+          ? rawIdx instanceof Uint32Array ? rawIdx : new Uint32Array(rawIdx)
+          : Uint32Array.from({ length: vc }, (_, k) => k);
+        const triCount = (idx.length / 3) | 0;
+        if (triCount === 0) return;
+
+        // Multi-Level Locked-Boundary QEM Meshlet Group DAG for any substantial mesh (> MAX_MESHLET_TRIS)
+        if (enableQem && triCount > MAX_MESHLET_TRIS && opts.parentId === null) {
+          const dag = buildMeshletQemDag(
+            { positions: wPos, normals: wNrm, uvs, index: idx },
+            {
+              targetMeshletTris: TARGET_MESHLET_TRIS,
+              maxMeshletTris: MAX_MESHLET_TRIS,
+              groupSize: 5,
+              reductionRatio: 0.5,
+              maxLevels: 5,
+            },
+          );
+          maxQemLevels = Math.max(maxQemLevels, dag.levels);
+          totalLockedBoundaryEdges += dag.totalLockedBoundaryEdges;
+
+          if (dag.groups.length > 0) {
+            const rootSet = new Set<number>(dag.rootNodeIds);
+            const localGroupToGlobal = new Map<number, number>();
+            for (const g of dag.groups) {
+              localGroupToGlobal.set(g.groupId, nextQemGroupId++);
+            }
+            const localNodeToGlobal = new Map<number, number>();
+            for (const dn of dag.nodes) {
+              const ml = dn.meshlet;
+              const packed = Buffer.concat([
+                f32Buf(ml.positions),
+                f32Buf(ml.normals),
+                f32Buf(ml.uvs),
+                u32Buf(ml.index),
+              ]);
+              const { offset, length } = appendAligned(packed);
+              const id = nextNodeId++;
+              localNodeToGlobal.set(dn.localId, id);
+              const isRoot = rootSet.has(dn.localId);
+              nodes.push({
+                id,
+                kind: "meshlet",
+                name: `${opts.prefix}_qem_l${dn.level}_${id}`,
+                tier: isRoot && (opts.pinRoots ?? opts.tier >= 2) ? 3 : opts.tier,
+                qemLevel: dn.level,
+                isRoot: isRoot && (opts.pinRoots ?? opts.tier >= 2),
+                parentId: null,
+                childrenIds: [],
+                parentGroupId: dn.parentGroupId !== null ? localGroupToGlobal.get(dn.parentGroupId)! : null,
+                childGroupId: dn.childGroupId !== null ? localGroupToGlobal.get(dn.childGroupId)! : null,
+                matKey,
+                isFacade,
+                sphere: ml.sphere,
+                parentSphere: dn.parentSphere,
+                selfSphere: dn.selfSphere,
+                parentError: isRoot ? opts.parentError : dn.parentError,
+                selfError: dn.selfError,
+                vertCount: ml.vertCount,
+                triCount: ml.triCount,
+                byteOffset: offset,
+                byteLength: length,
+              });
+              dagHierarchyTris += ml.triCount;
+              if (dn.level === 0) leafVirtualTris += ml.triCount;
+              addedIds.push(id);
+            }
+
+            for (const g of dag.groups) {
+              qemGroups.push({
+                id: localGroupToGlobal.get(g.groupId)!,
+                level: g.level,
+                parentNodeIds: g.parentNodeIds.map((lid) => localNodeToGlobal.get(lid)!),
+                childNodeIds: g.childNodeIds.map((lid) => localNodeToGlobal.get(lid)!),
+                sphere: g.sphere,
+                errorMetres: g.errorMetres,
+                lockedBoundaryEdges: g.lockedBoundaryEdges,
+              });
+            }
+            return;
+          }
+        }
+
+        // Compact single-level meshlets (128–512 tris) for small fixtures / atomic proxy hulls
+        const meshlets = partitionIntoMeshlets(
+          { positions: wPos, normals: wNrm, uvs, index: idx },
+          TARGET_MESHLET_TRIS,
+          MAX_MESHLET_TRIS,
+        );
+        for (const ml of meshlets) {
           const packed = Buffer.concat([
             f32Buf(ml.positions),
             f32Buf(ml.normals),
@@ -351,30 +465,49 @@ export function bakeNaniteToDisk(rootDir: string) {
           ]);
           const { offset, length } = appendAligned(packed);
           const id = nextNodeId++;
+          const soloParentErr =
+            opts.parentId !== null ? opts.parentError : opts.tier === 3 ? 1e9 : opts.tier === 2 ? 0.42 : opts.parentError;
           nodes.push({
             id,
             kind: "meshlet",
             name: `${opts.prefix}_ml_${id}`,
             tier: opts.tier,
+            qemLevel: 0,
+            isRoot: opts.tier === 3 || opts.parentId !== null,
             parentId: opts.parentId,
             childrenIds: [],
             matKey,
             isFacade,
             sphere: ml.sphere,
-            parentError: opts.parentError,
+            parentError: soloParentErr,
             selfError: opts.selfError,
             vertCount: ml.vertCount,
             triCount: ml.triCount,
             byteOffset: offset,
             byteLength: length,
           });
-          totalVirtualTris += ml.triCount;
+          dagHierarchyTris += ml.triCount;
+          leafVirtualTris += ml.triCount;
           addedIds.push(id);
         }
         return;
       }
 
       if (obj instanceof GLTFModel) {
+        // Intercept repeated high-poly Meshy Tokyo architectural GLBs (`meshy/jp_*.glb`) for 5-level QEM cohort baking!
+        const bldgMatch = /^meshy\/(jp_[a-z0-9_]+)\.glb$/.exec(obj.uri);
+        if (bldgMatch && MESHY_BUILDING_IDS.has(bldgMatch[1]) && opts.parentId === null) {
+          const mEl = obj.matrixWorld.elements;
+          meshyPlacements.push({
+            archId: bldgMatch[1] as MeshyBuildingId,
+            tier: opts.tier,
+            matrix: Float32Array.from(mEl),
+            pos: [mEl[12], mEl[13], mEl[14]],
+            maxScale: Math.max(Math.abs(obj.scale.x), Math.abs(obj.scale.y), Math.abs(obj.scale.z)),
+          });
+          return;
+        }
+
         const id = nextNodeId++;
         const px = +obj.position.x.toFixed(3);
         const py = +obj.position.y.toFixed(3);
@@ -383,15 +516,10 @@ export function bakeNaniteToDisk(rootDir: string) {
         const sy = +obj.scale.y.toFixed(4);
         const sz = +obj.scale.z.toFixed(4);
         const scaleVal: number | V3 = sx === sy && sy === sz ? sx : [sx, sy, sz];
-        const maxS = Math.max(sx, sy, sz);
-        const isBldg =
-          obj.uri.includes("jp_apt_") ||
-          obj.uri.includes("jp_office_") ||
-          obj.uri.includes("jp_machiya_") ||
-          obj.uri.includes("jp_house_") ||
-          obj.uri.includes("jp_commercial_");
-        const rad = isBldg ? 13.5 * maxS : obj.uri.includes("sedan") ? 2.4 : 1.1;
-        const estTris = isBldg ? 16000 : obj.uri.startsWith("meshy/") ? 11000 : 1600;
+        const rad = obj.uri.includes("sedan") ? 2.4 : 1.15;
+        const estTris = obj.uri.startsWith("meshy/") ? 11000 : 1600;
+        const soloModelErr =
+          opts.parentId !== null ? opts.parentError : opts.tier === 3 ? 1e9 : opts.tier === 2 ? 0.55 : opts.parentError;
         nodes.push({
           id,
           kind: "model",
@@ -404,11 +532,13 @@ export function bakeNaniteToDisk(rootDir: string) {
           rotY: +obj.rotation.y.toFixed(4),
           scale: scaleVal,
           sphere: [px, py + rad * 0.45, pz, +rad.toFixed(2)],
-          parentError: opts.parentError,
+          parentError: soloModelErr,
           selfError: opts.selfError,
           triCount: estTris,
+          byteLength: estTris * 44,
         });
-        totalVirtualTris += estTris;
+        dagHierarchyTris += estTris;
+        leafVirtualTris += estTris;
         addedIds.push(id);
         return;
       }
@@ -422,7 +552,7 @@ export function bakeNaniteToDisk(rootDir: string) {
   const lightsCollector = new Group();
 
   // =========================================================================
-  // TIER 3 — Macro Horizon & Metropolis Root Cut (resident at frame 0)
+  // TIER 3 — Macro Horizon, Skyline, Expressway & Urban Backdrop
   // =========================================================================
   const tier3Group = new Group();
   const tier3Batch = new MaterialBatcher();
@@ -434,26 +564,16 @@ export function bakeNaniteToDisk(rootDir: string) {
     tier: 3,
     parentId: null,
     parentError: 1e9,
-    selfError: 1.65,
+    selfError: 0.0,
     prefix: "t3_macro",
-    maxTris: 4096,
+    enableQemDag: true,
+    pinRoots: true,
   });
 
   // =========================================================================
-  // TIER 2 — District Architectural Cut & Atomic Coarse->Refined Proxy Groups
+  // TIER 2 — Aoyama-Koji Hero Canyon, Shitamachi Quarter & Railway Viaduct
+  //          Compiled via 5-Level Locked-Boundary QEM Meshlet Group DAGs!
   // =========================================================================
-  // 2A. Aoyama-Koji Canyon Atomic Proxy Group:
-  //     Coarse hull stays resident at 300 m, atomically replaced when all refined street/building meshlets stream in!
-  const aoyamaProxyId = nextNodeId++;
-  const coarseHullGroup = buildCoarseAoyamaProxy(M);
-  const hullIds = ingestSubtree(coarseHullGroup, {
-    tier: 3,
-    parentId: aoyamaProxyId,
-    parentError: 1e9,
-    selfError: 0.145,
-    prefix: "t3_aoyama_hull",
-  });
-
   const aoyamaRefinedGroup = new Group();
   const aoyamaBatch = new MaterialBatcher();
   buildStreetscape(aoyamaBatch, M);
@@ -471,40 +591,211 @@ export function bakeNaniteToDisk(rootDir: string) {
   addStreetTree(aoyamaBatch, M, 3.55, SH, 16.5, 7.8, 505);
   addStreetTree(aoyamaBatch, M, 3.55, SH, 32.5, 8.2, 606);
   aoyamaBatch.flushInto(aoyamaRefinedGroup, "aoyama_arch");
-  const aoyamaChildIds = ingestSubtree(aoyamaRefinedGroup, {
-    tier: 2,
-    parentId: aoyamaProxyId,
-    parentError: 0.145,
-    selfError: 0.035,
-    prefix: "t2_aoyama",
-    maxTris: 2048,
-  });
-  nodes.push({
-    id: aoyamaProxyId,
-    kind: "group",
-    name: "dag_aoyama_canyon_group",
+  ingestSubtree(aoyamaRefinedGroup, {
     tier: 2,
     parentId: null,
-    childrenIds: aoyamaChildIds,
-    hullClusterIds: hullIds,
-    sphere: [2.0, 8.0, 0.0, 56.0],
     parentError: 1e9,
-    selfError: 0.145,
-    triCount: 0,
+    selfError: 0.0,
+    prefix: "t2_aoyama",
+    enableQemDag: true,
+    pinRoots: true,
   });
 
-  // 2B. Shitamachi Residential Quarter & Railway Viaduct Junction (spatial KD-tree meshlet clusters)
   const districtGroup = new Group();
   buildShitamachiQuarter(districtGroup, M);
   buildRailwayJunction(districtGroup, M, true);
   ingestSubtree(districtGroup, {
     tier: 2,
     parentId: null,
-    parentError: 1.85,
-    selfError: 0.12,
+    parentError: 1e9,
+    selfError: 0.0,
     prefix: "t2_district",
-    maxTris: 2048,
+    enableQemDag: true,
+    pinRoots: true,
   });
+
+  // =========================================================================
+  // 5-Level QEM Architectural Cohort Baker for all 8 Meshy Tokyo Archetypes
+  // =========================================================================
+  {
+    const texDir = join(rootDir, "clusters/tex");
+    mkdirSync(texDir, { recursive: true });
+
+    // Group placements by archetype -> spatial 72m x 72m cell cohorts
+    const byArch = new Map<MeshyBuildingId, CollectedMeshyPlacement[]>();
+    for (const pl of meshyPlacements) {
+      let list = byArch.get(pl.archId);
+      if (!list) {
+        list = [];
+        byArch.set(pl.archId, list);
+      }
+      list.push(pl);
+    }
+
+    const lodRatios = [1.0, 0.56, 0.34, 0.22, 0.14]; // L0 -> L1 -> L2 -> L3 -> L4 (5 silhouette-preserving QEM levels!)
+
+    for (const archId of MESHY_BUILDING_IDS as Set<MeshyBuildingId>) {
+      const glbPath = join(rootDir, "meshy", `${archId}.glb`);
+      const parsed = parseGlbAsset(readFileSync(glbPath));
+
+      // Extract shared 1K PBR JPEG maps once per archetype into `clusters/tex/`
+      if (parsed.baseColorImageIdx >= 0) {
+        writeFileSync(join(texDir, `${archId}_diff.jpg`), parsed.images[parsed.baseColorImageIdx].bytes);
+      }
+      if (parsed.metallicRoughnessImageIdx >= 0) {
+        writeFileSync(join(texDir, `${archId}_mr.jpg`), parsed.images[parsed.metallicRoughnessImageIdx].bytes);
+      }
+      if (parsed.normalImageIdx >= 0) {
+        writeFileSync(join(texDir, `${archId}_nor.jpg`), parsed.images[parsed.normalImageIdx].bytes);
+      }
+
+      const placements = byArch.get(archId);
+      if (!placements || placements.length === 0) continue;
+
+      const baseSphere = computeBoundingSphere(parsed.mesh.positions);
+      const baseR = Math.max(0.25, baseSphere[3]);
+
+      // Precompute 5-level Garland–Heckbert QEM LOD chain for this architectural archetype
+      const lodChain: { mesh: QemInputMesh; err: number; tris: number }[] = [];
+      let curMesh = parsed.mesh;
+      let prevErr = 0;
+      const baseTris = (curMesh.index.length / 3) | 0;
+      lodChain.push({ mesh: curMesh, err: 0, tris: baseTris });
+
+      for (let lv = 1; lv < lodRatios.length; lv++) {
+        const stepRatio = lodRatios[lv] / lodRatios[lv - 1];
+        // Standalone building GLB instances are self-contained hulls (not stitched mid-face to neighbor tiles);
+        // crease & open-edge quadric wall planes preserve architectural silhouettes while allowing disconnected sub-shells to simplify cleanly down to L4!
+        const simp = qemSimplifyMesh(curMesh, stepRatio, {
+          lockOpenBoundary: true,
+          minNormalDot: 0.65,
+          maxRmsError: baseR * (0.016 * Math.pow(1.38, lv - 1)),
+          maxMicroChartCollapseDist: baseR * (0.048 * Math.pow(1.25, lv - 1)),
+          minTriangles: 650,
+        });
+        totalLockedBoundaryEdges += simp.lockedBoundaryEdges;
+        const minErr = baseR * 0.0028 * Math.pow(2.25, lv - 1);
+        const capErr = baseR * 0.0042 * Math.pow(2.25, lv - 1);
+        const stepErr = Math.min(simp.errorMetres, capErr);
+        const monotonicErr = +(Math.max(prevErr + stepErr, prevErr * 1.85 + minErr)).toFixed(5);
+        lodChain.push({ mesh: simp.mesh, err: monotonicErr, tris: simp.finalTris });
+        curMesh = simp.mesh;
+        prevErr = monotonicErr;
+      }
+      maxQemLevels = Math.max(maxQemLevels, lodChain.length);
+
+      const matKey = `meshy_${archId}`;
+
+      // Store each QEM LOD level's base BufferGeometry once per archetype in `pages.bin`!
+      const geomRanges = lodChain.map((lc) =>
+        appendAligned(
+          Buffer.concat([
+            f32Buf(lc.mesh.positions),
+            f32Buf(lc.mesh.normals),
+            f32Buf(lc.mesh.uvs),
+            u32Buf(lc.mesh.index),
+          ]),
+        ),
+      );
+
+      // Partition placements into compact 72m x 72m spatial cohorts (finer 36m cells near Aoyama-Koji street!)
+      const cohorts = new Map<string, CollectedMeshyPlacement[]>();
+      for (const pl of placements) {
+        const nearCore = Math.hypot(pl.pos[0], pl.pos[2]) < 85;
+        const cellSz = nearCore ? 36 : 84;
+        const ck = `${nearCore ? "n" : "f"}_${Math.floor(pl.pos[0] / cellSz)}_${Math.floor(pl.pos[2] / cellSz)}`;
+        let c = cohorts.get(ck);
+        if (!c) {
+          c = [];
+          cohorts.set(ck, c);
+        }
+        c.push(pl);
+      }
+
+      for (const cohort of cohorts.values()) {
+        const cnt = cohort.length;
+        const matArr = new Float32Array(cnt * 16);
+        const instSpheres: [number, number, number, number][] = [];
+        let maxScale = 1;
+        for (let i = 0; i < cnt; i++) {
+          matArr.set(cohort[i].matrix, i * 16);
+          const sc = cohort[i].maxScale;
+          if (sc > maxScale) maxScale = sc;
+          const r = baseSphere[3] * sc;
+          instSpheres.push([
+            cohort[i].pos[0] + baseSphere[0] * sc,
+            cohort[i].pos[1] + baseSphere[1] * sc,
+            cohort[i].pos[2] + baseSphere[2] * sc,
+            r,
+          ]);
+        }
+        const cohortSphere = mergeEnclosingSpheres(instSpheres);
+        const levelNodeIds: number[] = [];
+        const instRange = appendAligned(f32Buf(matArr));
+
+        for (let lv = 0; lv < lodChain.length; lv++) {
+          const lm = lodChain[lv].mesh;
+          const gRange = geomRanges[lv];
+          const id = nextNodeId++;
+          const isTop = lv === lodChain.length - 1;
+          const selfErr = +(lodChain[lv].err * maxScale).toFixed(4);
+          const parentErr = isTop ? 1e9 : +(lodChain[lv + 1].err * maxScale).toFixed(4);
+          const triCount = lodChain[lv].tris * cnt;
+
+          nodes.push({
+            id,
+            kind: "instanced",
+            name: `qem_${archId}_l${lv}_${id}`,
+            tier: isTop ? 3 : lv >= 2 ? 2 : 1,
+            qemLevel: lv,
+            isRoot: isTop,
+            parentId: null,
+            childrenIds: [],
+            parentGroupId: null,
+            childGroupId: null,
+            matKey,
+            sphere: cohortSphere,
+            parentSphere: cohortSphere,
+            selfSphere: cohortSphere,
+            parentError: parentErr,
+            selfError: selfErr,
+            vertCount: (lm.positions.length / 3) | 0,
+            idxCount: lm.index.length,
+            instanceCount: cnt,
+            hasColor: false,
+            triCount,
+            geomByteOffset: gRange.offset,
+            geomByteLength: gRange.length,
+            byteOffset: instRange.offset,
+            byteLength: instRange.length,
+          });
+          dagHierarchyTris += triCount;
+          if (lv === 0) leafVirtualTris += triCount;
+          levelNodeIds.push(id);
+        }
+
+        // Link L4 -> L3 -> L2 -> L1 -> L0 into inductive atomic QEM DAG groups
+        for (let lv = 0; lv < lodChain.length - 1; lv++) {
+          const gid = nextQemGroupId++;
+          const childId = levelNodeIds[lv];
+          const parentId = levelNodeIds[lv + 1];
+          const cNode = nodes.find((n) => n.id === childId) as NaniteClusterNode & { parentGroupId?: number | null };
+          const pNode = nodes.find((n) => n.id === parentId) as NaniteClusterNode & { childGroupId?: number | null };
+          cNode.parentGroupId = gid;
+          pNode.childGroupId = gid;
+          qemGroups.push({
+            id: gid,
+            level: lv,
+            parentNodeIds: [parentId],
+            childNodeIds: [childId],
+            sphere: cohortSphere,
+            errorMetres: +(lodChain[lv + 1].err * maxScale).toFixed(4),
+            lockedBoundaryEdges: 0,
+          });
+        }
+      }
+    }
+  }
 
   // =========================================================================
   // TIER 1 — Fine Street Fixtures, Lamps, Signals, Cables, Lanterns & AC Units
@@ -572,15 +863,15 @@ export function bakeNaniteToDisk(rootDir: string) {
     tier: 1,
     parentId: null,
     parentError: 0.095,
-    selfError: 0.025,
+    selfError: 0.0,
     prefix: "t1_fixture",
-    maxTris: 1536,
+    enableQemDag: false,
+    pinRoots: false,
   });
 
   // =========================================================================
   // TIER 0 — Micro Street Leaf Details & Atomic Proxy->Meshy-GLB Hero Props
   // =========================================================================
-  // 0A. Hero Street Furniture Atomic Proxy->GLB DAG Groups (zero pop from 300m -> 1.65m!)
   const addPropProxyPair = (
     name: string,
     center: V3,
@@ -599,6 +890,8 @@ export function bakeNaniteToDisk(rootDir: string) {
       parentError: 0.145,
       selfError: 0.055,
       prefix: `t2_${name}_hull`,
+      enableQemDag: false,
+      pinRoots: true,
     });
 
     const cGroup = new Group();
@@ -609,6 +902,8 @@ export function bakeNaniteToDisk(rootDir: string) {
       parentError: 0.055,
       selfError: 0.0,
       prefix: `t0_${name}_glb`,
+      enableQemDag: false,
+      pinRoots: false,
     });
 
     nodes.push({
@@ -704,7 +999,7 @@ export function bakeNaniteToDisk(rootDir: string) {
     },
   );
 
-  // 0B. Pure Micro-Detail Leaf Clusters (3D chamfered sidewalk bricks, fallen leaves, curb weeds, easels, potted flora)
+  // 0B. Pure Micro-Detail Leaf Clusters
   const tier0Group = new Group();
   const tier0Batch = new MaterialBatcher();
   add3DHeroBrickPavers(tier0Group, M);
@@ -751,7 +1046,8 @@ export function bakeNaniteToDisk(rootDir: string) {
     parentError: 0.032,
     selfError: 0.0,
     prefix: "t0_micro",
-    maxTris: 1536,
+    enableQemDag: false,
+    pinRoots: false,
   });
 
   // Serialize collected PointLights & SpotLights
@@ -791,21 +1087,30 @@ export function bakeNaniteToDisk(rootDir: string) {
   const pagesBin = Buffer.concat(pageChunks);
   writeFileSync(join(outDir, "pages.bin"), pagesBin);
 
+  const modStats = getModularKitStats();
   const manifest: NaniteManifest = {
-    version: 1,
+    version: 2,
     pagesFile: "clusters/pages.bin",
+    qemLevels: maxQemLevels,
+    lockedBoundaryEdges: totalLockedBoundaryEdges,
     totalClusters: nodes.filter((n) => n.kind !== "group").length,
-    totalVirtualTris,
+    totalVirtualTris: leafVirtualTris,
+    dagHierarchyTris,
+    modularKit: modStats,
     nodes,
+    qemGroups,
     lights,
   };
   writeFileSync(join(outDir, "manifest.json"), JSON.stringify(manifest));
 
   const ms = performance.now() - t0;
   console.log(
-    `[Nanite Baker] Compiled ${manifest.totalClusters} spatial clusters (${(totalVirtualTris / 1e6).toFixed(2)}M virtual tris, ` +
-      `${lights.length} lights) -> ${(pagesBin.byteLength / 1e6).toFixed(2)} MB pages.bin in ${ms.toFixed(0)} ms`,
+    `[Nanite QEM Baker] Compiled ${manifest.totalClusters} spatial clusters across ${maxQemLevels} QEM levels ` +
+      `(${qemGroups.length} atomic QEM groups, ${totalLockedBoundaryEdges} locked boundary edges, ` +
+      `${(leafVirtualTris / 1e6).toFixed(2)}M leaf virtual tris / ${(dagHierarchyTris / 1e6).toFixed(2)}M DAG tris, ` +
+      `${modStats.interiorWindowCount} 3D parallax windows, ${lights.length} lights) -> ${(pagesBin.byteLength / (1024 * 1024)).toFixed(2)} MiB pages.bin in ${ms.toFixed(0)} ms`,
   );
+  return manifest;
 }
 
 if (import.meta.main) {

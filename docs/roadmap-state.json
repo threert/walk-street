@@ -1,0 +1,68 @@
+{
+  "startedAt": "2026-12-11T12:28:00+08:00",
+  "updatedAt": "2026-12-11T13:50:00+08:00",
+  "supervisorSessionId": "443dde47-8c57-4875-82ac-3092010e0f2d",
+  "currentPhase": 2,
+  "currentMilestone": "M3",
+  "milestones": {
+    "M1": {
+      "phase": 1,
+      "title": "Locked-Boundary QEM Meshlet DAG & LRU GPU Eviction Pool",
+      "status": "done",
+      "completedAt": "2026-12-11T13:50:00+08:00",
+      "metrics": {
+        "qemLevels": 5,
+        "totalClusters": 5247,
+        "qemGroups": 1465,
+        "lockedBoundaryEdges": 243860,
+        "virtualTris": 20253978,
+        "dagHierarchyTris": 34202967,
+        "pagesBinMB": 88.86,
+        "defaultBudgetMB": 128,
+        "smokeResidentMB": 128.0,
+        "smokeEvictedPages": 253,
+        "smokeReloadedPages": 45,
+        "tightTourBudgetMB": 44,
+        "tightTourEvictedPages": 1107,
+        "tightTourReloadedPages": 899,
+        "coldClimbReclaimedPct": 36.2,
+        "boundaryCracksAcross32MultiLevelCuts": 0
+      },
+      "verifyShots": [
+        "out/verify/m1_cut_aerial.png",
+        "out/verify/m1_cut_mid.png",
+        "out/verify/m1_cut_street.png"
+      ]
+    },
+    "M2": {
+      "phase": 1,
+      "title": "Modular High-Texel Facade Kit & Interior Cubemap Parallax",
+      "status": "done",
+      "completedAt": "2026-12-11T13:50:00+08:00",
+      "metrics": {
+        "interiorWindowCount": 586672,
+        "heroAndDistrictUnique3DWindowBays": 732,
+        "acCondenserCount": 24,
+        "louverGrilleCount": 39,
+        "shutterHoodCount": 3,
+        "meterBoxCount": 8,
+        "balconyDividerCount": 12,
+        "microDetailAtlasPx": "512x512",
+        "microDetailTilePeriodM": 0.22,
+        "closeupEffectiveMmPerPx": 0.43,
+        "wgslValidationErrors": 0
+      },
+      "verifyShots": [
+        "out/verify/m2_closeup_04m.png",
+        "out/verify/m2_interior_parallax_dusk.png",
+        "out/verify/m2_street_night.png"
+      ]
+    },
+    "M3": { "phase": 2, "title": "1-2 spp RT Variance Compression & Specular/Reactive Reconstruction", "status": "pending" },
+    "M4": { "phase": 2, "title": "3D Volumetric Clouds, Cloud Shadows & Rain Ripples/Drips", "status": "pending" },
+    "M5": { "phase": 3, "title": "Skin SSS/Sheen, Motion Matching, Foot-IK & 300+ Hybrid VAT Crowd", "status": "pending" },
+    "M6": { "phase": 3, "title": "4-Wheel Suspension Vehicles, Signalized Traffic Graph & Tire Spray", "status": "pending" },
+    "M7": { "phase": 4, "title": "50+ km2 2D World Partition, Auto-HLOD & Virtual Material Streaming", "status": "pending" },
+    "M8": { "phase": 4, "title": "Rapier Physics, Ray-Traced Spatial Audio, AI World Compiler & Final Reel", "status": "pending" }
+  }
+}
