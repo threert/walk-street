@@ -10,7 +10,11 @@ A single continuous, real-time hardware path-traced 3D Tokyo cityscape built on 
 
 ![Aoyama-Koji Walkable Shopping Street (1.65 m)](docs/img/04-aoyama-street.jpg)
 
-*All four stills above are raw 128-spp offline path-traced renders (`1280×720`) from the exact same `out/walk-street.js` bundle (`--room walk-golden`) on Apple M3 Max Metal hardware ray tracing (~4.37M instanced triangles, 76.4 MB BLAS).*
+| Late Sunset · Shitamachi Rooftops (1080p) | Rainy Neon Night · Aoyama-Koji Street (1080p) |
+| :---: | :---: |
+| ![Shitamachi Rooftops at Late Sunset](docs/img/05-rooftops-sunset.jpg) | ![Aoyama-Koji Street on a Rainy Neon Night](docs/img/06-aoyama-rainy-night.jpg) |
+
+*All six stills above come from the exact same unified `out/walk-street.js` scene rendered on Apple M3 Max Metal hardware ray tracing (~4.37M instanced triangles, 76.4 MB BLAS), with continuous dynamic atmosphere and weather transitions from daylight to rainy neon night.*
 
 ---
 
