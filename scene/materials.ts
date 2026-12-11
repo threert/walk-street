@@ -117,8 +117,8 @@ const WALK_ASPHALT = new MaterialFunction("walk_asphalt", {
     var rough = msample(m, i, $RoughMap, uv, k).g * 0.96;
     if (!i.near) {
         let wet = clamp(i.wetness, 0.0, 1.0);
-        col *= mix(1.0, 0.48, wet);
-        rough = mix(rough, min(rough, 0.15), wet);
+        col *= mix(1.0, 0.56, wet);
+        rough = mix(rough, min(rough, 0.34), wet);
         o.base = col;
         o.roughness = rough;
         o.metallic = 0.0;
@@ -216,24 +216,27 @@ const WALK_ASPHALT = new MaterialFunction("walk_asphalt", {
 
     col *= 1.0 - 0.18 * fLow;
 
-    // 5. Physical wetness + crown-driven puddles + rain ripples
+    // 5. Physical wetness + rut/gutter-biased feathered puddles + rain micro-ripples
     let wet = clamp(i.wetness, 0.0, 1.0);
     if (wet > 0.0) {
         var pud = 0.0;
         if (ng.y > 0.6 && i.near) {
-            let hgt = wk_fbm(p.xz / $PuddleScale) + 0.32 * (dot(col, vec3<f32>(0.2126, 0.7152, 0.0722)) - 0.1) - 0.18 * edgeSilt;
-            let level = 0.32 + 0.23 * $PuddleAmount * wet;
-            pud = 1.0 - smoothstep(level - 0.035, level + 0.035, hgt);
+            let hgt = wk_fbm(p.xz / $PuddleScale) + 0.24 * (dot(col, vec3<f32>(0.2126, 0.7152, 0.0722)) - 0.1) - 0.22 * track - 0.18 * edgeSilt;
+            let level = 0.24 + 0.20 * $PuddleAmount * wet;
+            pud = (1.0 - smoothstep(level - 0.11, level + 0.09, hgt)) * wet;
         }
-        let damp = max(wet, pud);
-        col *= mix(1.0, 0.48, damp);
-        rough = mix(rough, min(rough, 0.15), wet);
-        n = normalize(mix(n, ng, 0.48 * wet));
-        rough = mix(rough, 0.018, pud);
-        col = mix(col, col * 0.62, pud);
-        n = normalize(mix(n, ng, pud));
+        let damp = max(wet * 0.85, pud);
+        col *= mix(1.0, 0.56, damp);
+        // Porous damp Japanese asphalt keeps natural satin micro-roughness (0.32..0.44), never plastic wrap
+        rough = mix(rough, clamp(rough * 0.44, 0.30, 0.46), wet);
+        n = normalize(mix(n, ng, 0.32 * wet));
+        // Standing water films have soft rain-disturbed micro-roughness rather than hard chrome mirror cutouts
+        let waterRough = 0.052 + 0.025 * i.rain;
+        rough = mix(rough, waterRough, pud * 0.92);
+        col = mix(col, col * 0.78, pud);
+        n = normalize(mix(n, ng, pud * 0.88));
         if (i.rain > 0.0 && ng.y > 0.6 && i.depth == 0u) {
-            let g = wk_ripples(p.xz, i.time) * i.rain * (0.015 + 0.1 * pud);
+            let g = wk_ripples(p.xz, i.time) * i.rain * (0.022 + 0.085 * pud);
             n = normalize(n - vec3<f32>(g.x, 0.0, g.y));
         }
     }
@@ -261,8 +264,8 @@ const WALK_SIDEWALK = new MaterialFunction("walk_sidewalk", {
     var rough = msample(m, i, $RoughMap, uv, k).g * 0.94;
     if (!i.near) {
         let wet = clamp(0.85 * i.wetness, 0.0, 1.0);
-        col *= mix(1.0, 0.50, wet);
-        rough = mix(rough, min(rough, 0.15), wet);
+        col *= mix(1.0, 0.60, wet);
+        rough = mix(rough, min(rough, 0.38), wet);
         o.base = col;
         o.roughness = rough;
         o.metallic = 0.0;
@@ -328,19 +331,19 @@ const WALK_SIDEWALK = new MaterialFunction("walk_sidewalk", {
     if (wet > 0.0) {
         var pud = 0.0;
         if (ng.y > 0.6 && i.near) {
-            let hgt = wk_fbm(p.xz / $PuddleScale) + 0.35 * (luma - 0.12) - 0.12 * fixAO;
-            let level = 0.32 + 0.22 * $PuddleAmount * i.wetness;
-            pud = 1.0 - smoothstep(level - 0.03, level + 0.03, hgt);
+            let hgt = wk_fbm(p.xz / $PuddleScale) + 0.28 * (luma - 0.12) - 0.14 * fixAO;
+            let level = 0.22 + 0.16 * $PuddleAmount * i.wetness;
+            pud = (1.0 - smoothstep(level - 0.10, level + 0.09, hgt)) * wet * 0.65;
         }
-        let damp = max(wet, pud);
-        col *= mix(1.0, 0.5, damp);
-        rough = mix(rough, min(rough, 0.15), wet);
-        n = normalize(mix(n, ng, 0.45 * wet));
-        rough = mix(rough, 0.02, pud);
-        col = mix(col, col * 0.62, pud);
-        n = normalize(mix(n, ng, pud));
+        let damp = max(wet * 0.85, pud);
+        col *= mix(1.0, 0.60, damp);
+        rough = mix(rough, clamp(rough * 0.50, 0.36, 0.54), wet);
+        n = normalize(mix(n, ng, 0.26 * wet));
+        rough = mix(rough, 0.068 + 0.025 * i.rain, pud);
+        col = mix(col, col * 0.80, pud);
+        n = normalize(mix(n, ng, pud * 0.85));
         if (i.rain > 0.0 && ng.y > 0.6 && i.depth == 0u) {
-            let g = wk_ripples(p.xz, i.time) * i.rain * (0.015 + 0.09 * pud);
+            let g = wk_ripples(p.xz, i.time) * i.rain * (0.018 + 0.075 * pud);
             n = normalize(n - vec3<f32>(g.x, 0.0, g.y));
         }
     }
@@ -1772,10 +1775,10 @@ export function createStreetMaterials(): StreetMaterials {
     roughness: 0.65,
   });
 
-  // Pure emitters
-  const streetLampGlobe = new MeshStandardMaterial({ name: "streetLampGlobe", color: 0xfff2dc, emissive: new Color(0xffcf88), emissiveIntensity: 480, roughness: 0.2 });
-  const cafePendant = new MeshStandardMaterial({ name: "cafePendant", color: 0xfff0d4, emissive: new Color(0xffb866), emissiveIntensity: 260, roughness: 0.35 });
-  const warmBulb = new MeshStandardMaterial({ name: "warmBulb", color: 0xfff5e0, emissive: new Color(0xffca7a), emissiveIntensity: 340, roughness: 0.15 });
+  // Pure emitters (balanced neutral-ivory municipal LED globes & restrained warm tungsten bulbs)
+  const streetLampGlobe = new MeshStandardMaterial({ name: "streetLampGlobe", color: 0xf4f6f8, emissive: new Color(0xe8edf4), emissiveIntensity: 240, roughness: 0.28 });
+  const cafePendant = new MeshStandardMaterial({ name: "cafePendant", color: 0xfff4e4, emissive: new Color(0xffd6a6), emissiveIntensity: 180, roughness: 0.35 });
+  const warmBulb = new MeshStandardMaterial({ name: "warmBulb", color: 0xfff6ea, emissive: new Color(0xffddb4), emissiveIntensity: 220, roughness: 0.2 });
   const signalWalk = new MeshStandardMaterial({ name: "signalWalk", color: 0x12382b, emissive: new Color(0x28e8a8), emissiveIntensity: 220, roughness: 0.25 });
   const signalStop = new MeshStandardMaterial({ name: "signalStop", color: 0x381212, emissive: new Color(0xff3838), emissiveIntensity: 220, roughness: 0.25 });
   const aviationRed = new MeshStandardMaterial({ name: "aviationRed", color: 0xff2820, emissive: new Color(0xff2a1e), emissiveIntensity: 380, roughness: 0.2 });

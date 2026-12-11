@@ -3,7 +3,6 @@
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { bundleGame } from "../engine/tools/bundle-game.ts";
 
 const root = resolve(import.meta.dirname, "..");
 
@@ -34,8 +33,8 @@ const [
   h = "720",
 ] = process.argv.slice(2);
 
+execFileSync(process.execPath, [join(root, "tools/bundle.ts")], { cwd: root, stdio: "inherit" });
 const bundle = join(root, "out/walk-street.js");
-await bundleGame(join(root, "scene/walk-street.game.ts"), bundle);
 
 const p = pos.split(",").map(Number);
 const t = target.split(",").map(Number);
@@ -50,7 +49,7 @@ const res = execFileSync(
     "--assets",
     root,
     "--room",
-    `walk-${mood}`,
+    `walk-${mood}@${p.join(",")}`,
     "--spp",
     spp,
     "--width",

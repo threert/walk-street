@@ -655,18 +655,18 @@ export function addPedestrianLamp(
   brass.cylinder(armEndX, yFlange + 4.12, z, 0.04, 0.01, 0.08, 8);
   globe.sphere(armEndX, yFlange + 3.88, z, 0.15, 12, 8);
 
-  const spot = new SpotLight(0xffcf88, 2800, 20, Math.PI * 0.48, 0.58);
-  spot.radius = 0.18;
+  const spot = new SpotLight(0xe6ecf4, 1150, 20, Math.PI * 0.48, 0.65);
+  spot.radius = 0.22;
   spot.position.set(armEndX, yFlange + 3.74, z);
   spot.target.position.set(armEndX + armDirX * 0.6, y0, z);
-  spot.userData = { group: "lamp", baseIntensity: 2800 };
+  spot.userData = { group: "lamp", baseIntensity: 1150 };
   lights.add(spot);
   lights.add(spot.target);
 
-  const fill = new PointLight(0xffc980, 520, 14);
-  fill.radius = 0.22;
+  const fill = new PointLight(0xeaf0f6, 210, 14);
+  fill.radius = 0.25;
   fill.position.set(armEndX, yFlange + 3.88, z);
-  fill.userData = { group: "lamp", baseIntensity: 520 };
+  fill.userData = { group: "lamp", baseIntensity: 210 };
   lights.add(fill);
 }
 
@@ -782,10 +782,10 @@ export function addLanternGarland(
     lb.cylinder(lx, ly + 0.09, lz, 0.14, 0.085, 0.08, 12, false, [r[0], r[1] + (r[3] - r[1]) * 0.8, r[2], r[3]]);
 
     if (k === Math.ceil(count / 2)) {
-      const pl = new PointLight(0xffa95a, 620, 15);
-      pl.radius = 0.3;
+      const pl = new PointLight(0xffcfa0, 320, 13);
+      pl.radius = 0.35;
       pl.position.set(lx, ly - 0.3, lz);
-      pl.userData = { group: "lantern", baseIntensity: 620 };
+      pl.userData = { group: "lantern", baseIntensity: 320 };
       lights.add(pl);
     }
   }

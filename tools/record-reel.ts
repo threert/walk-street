@@ -1,35 +1,16 @@
-// Records a hardware path-traced video of the unified WalkRT Tokyo scene
-// with smooth, continuous lighting transitions across all 4 unified city zones.
+// Records an unbroken single-take hardware path-traced 300m -> 1.66m fly-in video of WalkRT
+// with live per-frame Nanite Cluster-DAG out-of-core streaming, synchronized Golden -> Sunset ->
+// Blue-Hour Dusk -> Filmic Rainy Night transition, crossing bullet trains, and rigged pedestrians.
 //
 // Usage:
-//   node tools/record-reel.ts           # Default: 1920x1080 @ 24 fps, native 1.0x converged path tracing (288 frames, 12 s)
-//   node tools/record-reel.ts --fast    # Fast 1-spp live preview: 1280x720 @ 30 fps (540 frames, 18 s, MetalFX/DLSS-RR)
-//   node tools/record-reel.ts --smoke   # Quick 12-frame lighting & framing check across all 4 acts
+//   node tools/record-reel.ts           # Default: 1920x1080 @ 24 fps, native 1.0x converged path tracing (384 frames, 16.0 s)
+//   node tools/record-reel.ts --fast    # Fast 1-spp live preview: 1280x720 @ 30 fps (480 frames, 16.0 s, MetalFX/DLSS-RR)
+//   node tools/record-reel.ts --smoke   # 12-waypoint 1080p verification along the exact 384-tick progressive streaming flight
 
-import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
-
-type Mood = "day" | "golden" | "dusk" | "night";
-type V3 = [number, number, number];
-
-interface ActSpec {
-  id: string;
-  label: string;
-  frames: number;
-  samples: number;
-  fastFrames: number;
-  warmup: number;
-  fov: number;
-  pos0: V3;
-  pos1: V3;
-  target0: V3;
-  target1: V3;
-  /** Desired train clock (seconds) at frame 0 of this act (0 = both Shinkansen centered in crossing). */
-  trainStartSec?: number;
-  moodAt: (u: number) => { from: Mood; to: Mood; t: number };
-}
 
 const root = resolve(import.meta.dirname, "..");
 const argv = process.argv.slice(2);
@@ -47,6 +28,7 @@ function findRendererBin(): string {
   const ext = process.platform === "win32" ? ".exe" : "";
   const candidates = [
     process.env.THREERT_RENDER_BIN,
+    process.env.THREERT_RENDER,
     resolve(root, `../wt/ThreeRT-three-path/renderer/target/release/threert-render${ext}`),
     resolve(root, `../ThreeRT/renderer/target/release/threert-render${ext}`),
     resolve(root, `engine/renderer/target/release/threert-render${ext}`),
@@ -57,77 +39,13 @@ function findRendererBin(): string {
   throw new Error(`Could not find threert-render binary. Checked:\n${candidates.join("\n")}`);
 }
 
-const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
-const lerp3 = (a: V3, b: V3, t: number): V3 => [lerp(a[0], b[0], t), lerp(a[1], b[1], t), lerp(a[2], b[2], t)];
-const easeInOut = (u: number) => u * u * (3 - 2 * u);
+// Ensure Nanite Cluster-DAG (`clusters/`) and `out/walk-street.js` are freshly bundled
+execFileSync(process.execPath, [join(root, "tools/bundle.ts")], { cwd: root, stdio: "inherit" });
 
-// 4-Act Continuous Lighting Showcase across the single unified Tokyo world
-const ACTS: ActSpec[] = [
-  {
-    id: "act1_aerial",
-    label: "300m Aerial Skyline · Day → Golden Afternoon",
-    frames: 72,
-    samples: 16,
-    fastFrames: 120,
-    warmup: 16,
-    fov: 31,
-    pos0: [-206, 282, -225],
-    pos1: [-186, 268, -206],
-    target0: [440, 74, 440],
-    target1: [444, 78, 434],
-    moodAt: (u) => ({ from: "day", to: "golden", t: u }),
-  },
-  {
-    id: "act2_rooftops",
-    label: "18m Shitamachi Rooftops · Golden Afternoon → Late Sunset",
-    frames: 72,
-    samples: 16,
-    fastFrames: 120,
-    warmup: 16,
-    fov: 34,
-    pos0: [71.5, 19.3, 10.4],
-    pos1: [76.2, 20.1, 5.8],
-    target0: [148, 13.5, 42],
-    target1: [146, 13.2, 43],
-    trainStartSec: -1.3,
-    moodAt: (u) => ({ from: "golden", to: "dusk", t: lerp(0.0, 0.56, u) }),
-  },
-  {
-    id: "act3_railway",
-    label: "45m Railway Viaduct · Late Sunset → Blue-Hour Dusk",
-    frames: 72,
-    samples: 16,
-    fastFrames: 135,
-    warmup: 16,
-    fov: 34,
-    pos0: [92.0, 58.0, 6.0],
-    pos1: [100.5, 53.5, 14.5],
-    target0: [182, 8.5, 56],
-    target1: [182, 8.2, 56],
-    trainStartSec: -1.6,
-    moodAt: (u) =>
-      u < 0.72
-        ? { from: "golden", to: "dusk", t: lerp(0.42, 1.0, u / 0.72) }
-        : { from: "dusk", to: "night", t: lerp(0.0, 0.22, (u - 0.72) / 0.28) },
-  },
-  {
-    id: "act4_street",
-    label: "1m Aoyama-Koji Street · Blue-Hour Dusk → Rainy Neon Night",
-    frames: 72,
-    samples: 20,
-    fastFrames: 165,
-    warmup: 18,
-    fov: 48,
-    pos0: [0.15, 1.65, -24.8],
-    pos1: [0.35, 1.65, -15.8],
-    target0: [0.1, 2.85, 12.0],
-    target1: [0.2, 2.65, 16.0],
-    moodAt: (u) => ({ from: "dusk", to: "night", t: Math.min(1, u / 0.78) }),
-  },
-];
-
+const DURATION_SEC = 16.0;
 const FPS = fastMode ? 30 : 24;
 const DT = 1 / FPS;
+const TOTAL_SIM_FRAMES = Math.round(DURATION_SEC * FPS); // 384 @ 24fps, 480 @ 30fps
 const WIDTH = fastMode ? 1280 : 1920;
 const HEIGHT = fastMode ? 720 : 1080;
 const SCALE = fastMode ? 0.75 : 1.0;
@@ -135,25 +53,40 @@ const RECON =
   flagValue("--reconstruction") ??
   (fastMode ? (process.platform === "win32" ? "dlss-rr" : "metalfx-denoised") : "builtin");
 
-const totalTargetFrames = smokeMode
-  ? ACTS.length * 3
-  : ACTS.reduce((acc, a) => acc + (fastMode ? a.fastFrames : a.frames), 0);
+// Exact 12 spline waypoints (u in 0..1) inspected in --smoke mode
+const SMOKE_WAYPOINTS: { u: number; tag: string }[] = [
+  { u: 0.00, tag: "00_aerial_274m_golden" },
+  { u: 0.14, tag: "01_descent_168m" },
+  { u: 0.24, tag: "02_approach_94m" },
+  { u: 0.34, tag: "03_railway_57m_trains" },
+  { u: 0.43, tag: "04_bank_34m" },
+  { u: 0.52, tag: "05_shitamachi_20m_tank" },
+  { u: 0.61, tag: "06_rooftop_glide_25m" },
+  { u: 0.69, tag: "07_south_mouth_18m_dusk" },
+  { u: 0.76, tag: "08_street_descent_5m" },
+  { u: 0.82, tag: "09_under_wire_1m7_night" },
+  { u: 0.91, tag: "10_walk_cafe_1m66" },
+  { u: 1.00, tag: "11_walk_end_1m66" },
+];
 
+const totalOutputFrames = smokeMode ? SMOKE_WAYPOINTS.length : TOTAL_SIM_FRAMES;
 const outDir = join(root, "out", smokeMode ? "reel-smoke" : fastMode ? "reel-fast" : "reel");
 const framesDir = join(outDir, "frames");
-const frameLogPath = join(outDir, "frames.jsonl");
 
 rmSync(outDir, { recursive: true, force: true });
 mkdirSync(framesDir, { recursive: true });
 
 const bin = findRendererBin();
 const bundle = join(root, "out/walk-street.js");
-if (!existsSync(bundle)) {
-  throw new Error(`Missing bundle ${bundle}. Run 'node tools/bundle.ts' first.`);
-}
 
 console.log(
-  `WalkRT Reel Recorder (${smokeMode ? "SMOKE 1080p" : fastMode ? `FAST 720p @ ${FPS}fps (${totalTargetFrames}f)` : `1080p @ ${FPS}fps (${totalTargetFrames}f, native 1.0x)`})`,
+  `WalkRT Unbroken 300m→1.66m Fly-In Recorder (${
+    smokeMode
+      ? `SMOKE 1080p · ${totalOutputFrames} waypoints`
+      : fastMode
+        ? `FAST 720p @ ${FPS}fps (${totalOutputFrames}f)`
+        : `1080p @ ${FPS}fps (${totalOutputFrames}f, ${DURATION_SEC}s single-take, native 1.0x)`
+  })`,
 );
 console.log(`  Renderer:       ${bin}`);
 console.log(`  Reconstruction: ${RECON} · ${WIDTH}x${HEIGHT} · scale=${SCALE}`);
@@ -167,7 +100,7 @@ const proc = spawn(
     "--assets",
     root,
     "--room",
-    "walk-day",
+    "walk-golden-flyin",
     "--width",
     String(WIDTH),
     "--height",
@@ -180,26 +113,36 @@ const proc = spawn(
     String(SCALE),
     "--reconstruction",
     RECON,
-    "--frame-log",
-    frameLogPath,
   ],
   { cwd: root, stdio: ["pipe", "pipe", "pipe"] },
 );
 
-const syncWaiters = new Map<string, () => void>();
+const syncWaiters = new Map<string, { resolve: () => void; reject: (err: Error) => void }>();
+const snapshotGpuMs: number[] = [];
+let resolveReady: (() => void) | null = null;
+const readyPromise = new Promise<void>((res) => {
+  resolveReady = res;
+});
 const stderrRl = createInterface({ input: proc.stderr });
 stderrRl.on("line", (line) => {
+  if (resolveReady && line.startsWith(`live: ${WIDTH}x${HEIGHT}`)) {
+    const r = resolveReady;
+    resolveReady = null;
+    r();
+  }
   const m = line.match(/^live: sync (.+)$/);
   if (m) {
     const id = m[1].trim();
-    const resolveSync = syncWaiters.get(id);
-    if (resolveSync) {
+    const waiter = syncWaiters.get(id);
+    if (waiter) {
       syncWaiters.delete(id);
-      resolveSync();
+      waiter.resolve();
     }
     return;
   }
-  if (!line.startsWith("live: snapshot ") && !line.includes("✓ set_")) {
+  const sm = line.match(/GPU ([0-9.]+) ms/);
+  if (sm) snapshotGpuMs.push(Number(sm[1]));
+  if (!line.startsWith("live: snapshot ") && !line.includes("✓ set_") && !line.includes("✓ advance_")) {
     console.log(`  [renderer] ${line}`);
   }
 });
@@ -208,6 +151,10 @@ let exited = false;
 const exitPromise = new Promise<number | null>((resolveExit) => {
   proc.on("close", (code) => {
     exited = true;
+    for (const [id, waiter] of syncWaiters) {
+      syncWaiters.delete(id);
+      waiter.reject(new Error(`Renderer exited (code=${code}) while waiting for sync '${id}'`));
+    }
     resolveExit(code);
   });
 });
@@ -218,14 +165,21 @@ function send(obj: Record<string, unknown>) {
 }
 
 function waitSync(id: string): Promise<void> {
+  if (exited) return Promise.reject(new Error(`Renderer already exited before sync '${id}'`));
   return new Promise((resolveWait, rejectWait) => {
     const timer = setTimeout(() => {
       syncWaiters.delete(id);
       rejectWait(new Error(`Timed out waiting for sync '${id}'`));
     }, 300_000);
-    syncWaiters.set(id, () => {
-      clearTimeout(timer);
-      resolveWait();
+    syncWaiters.set(id, {
+      resolve: () => {
+        clearTimeout(timer);
+        resolveWait();
+      },
+      reject: (err) => {
+        clearTimeout(timer);
+        rejectWait(err);
+      },
     });
   });
 }
@@ -241,78 +195,75 @@ async function runStep(opts: { n: number; sync: string; snapshot?: string }) {
   await p;
 }
 
+/** Converged path-traced sample count per frame (higher in low-light dusk/rainy-night street descent). */
+function samplesForU(u: number): number {
+  if (u < 0.56) return 16; // Golden / Sunset aerial, railway & rooftops
+  if (u < 0.68) return 18; // Blue-hour twilight rooftop glide
+  return 20;               // Dusk canyon entry & filmic rainy-night street walk
+}
+
+await readyPromise;
 const t0 = performance.now();
-let simTime = 0;
 let frameIdx = 0;
 
-send({ cmd: "lockstep", dt: DT });
-
-for (const act of ACTS) {
-  console.log(`\n▶ ${act.label}`);
-  const count = fastMode ? act.fastFrames : act.frames;
-  const sampleUs = smokeMode
-    ? [0.0, 0.5, 1.0]
-    : Array.from({ length: count }, (_, i) => (count > 1 ? i / (count - 1) : 0));
-
-  if (act.trainStartSec !== undefined) {
-    const warmupDt = fastMode ? act.warmup * DT : DT;
-    const offset = act.trainStartSec - (simTime + warmupDt);
-    send({ cmd: "event", type: "set_train_offset", payload: { offset } });
-  }
-
-  const startMood = act.moodAt(0);
-  send({
-    cmd: "event",
-    type: "set_camera",
-    payload: { pos: act.pos0, target: act.target0, fov: act.fov },
-  });
-  send({ cmd: "event", type: "set_mood_blend", payload: startMood });
-  send({ cmd: "reset" });
-
-  if (fastMode) {
-    await runStep({ n: act.warmup, sync: `${act.id}_warmup` });
-    simTime += act.warmup * DT;
-  }
-
-  for (let i = 0; i < sampleUs.length; i++) {
-    const u = sampleUs[i];
-    const camU = easeInOut(u);
-    const pos = lerp3(act.pos0, act.pos1, camU);
-    const target = lerp3(act.target0, act.target1, camU);
-    const m = act.moodAt(u);
-
-    send({ cmd: "event", type: "set_camera", payload: { pos, target, fov: act.fov } });
-    send({ cmd: "event", type: "set_mood_blend", payload: m });
-
+if (smokeMode) {
+  let simTick = 0;
+  for (let i = 0; i < SMOKE_WAYPOINTS.length; i++) {
+    const wp = SMOKE_WAYPOINTS[i];
+    const targetTick = Math.round(wp.u * TOTAL_SIM_FRAMES);
+    const deltaTicks = Math.max(0, targetTick - simTick);
+    if (deltaTicks > 0) {
+      send({ cmd: "event", type: "advance_flyin_sim", payload: { steps: deltaTicks, dt: DT } });
+      simTick = targetTick;
+    }
     frameIdx++;
-    const fname = smokeMode
-      ? `${act.id}_${String(i).padStart(2, "0")}_${m.from}-${m.to}_${Math.round(m.t * 100)}.png`
-      : `frame_${String(frameIdx).padStart(4, "0")}.png`;
-    const snapPath = join(framesDir, fname);
+    const snapPath = join(framesDir, `smoke_${wp.tag}.png`);
+    send({ cmd: "lockstep", dt: 0 });
+    send({ cmd: "reset" });
+    await runStep({ n: samplesForU(wp.u), sync: `smoke_${frameIdx}`, snapshot: snapPath });
+    console.log(`  [${frameIdx}/${totalOutputFrames}] smoke_${wp.tag}.png (tick=${simTick}/${TOTAL_SIM_FRAMES}, u=${wp.u.toFixed(2)})`);
+  }
+} else if (convergedMode) {
+  for (let i = 0; i < TOTAL_SIM_FRAMES; i++) {
+    const u = i / Math.max(1, TOTAL_SIM_FRAMES - 1);
+    frameIdx++;
+    const snapPath = join(framesDir, `frame_${String(frameIdx).padStart(4, "0")}.png`);
 
-    if (convergedMode || smokeMode) {
-      // 1) Advance scene time by exact 1/24s step so trains, cars, commuters & rain move smoothly
+    if (i > 0) {
+      // 1) Advance exact 1/24s interactive game tick: moves spline camera, blends mood, streams out-of-core Nanite DAG pages,
+      //    and advances crossing Shinkansen trains, Shuto Expressway vehicles & stride-locked skeletal pedestrians!
       send({ cmd: "lockstep", dt: DT });
       await runStep({ n: 1, sync: `tick_${frameIdx}` });
-      simTime += DT;
-
-      // 2) Freeze instant (dt=0), reset stale motion history (zero ghosting), and converge N full 1080p path-traced samples
-      send({ cmd: "lockstep", dt: 0 });
-      send({ cmd: "reset" });
-      await runStep({ n: act.samples, sync: `f_${frameIdx}`, snapshot: snapPath });
-    } else {
-      await runStep({ n: 1, sync: `f_${frameIdx}`, snapshot: snapPath });
-      simTime += DT;
     }
 
-    const logEvery = fastMode ? 30 : 6;
-    if (!smokeMode && (frameIdx % logEvery === 0 || i === sampleUs.length - 1)) {
+    // 2) Freeze exact instant (dt=0), clear motion history (zero ghosting), and converge N native 1080p path-traced samples
+    send({ cmd: "lockstep", dt: 0 });
+    send({ cmd: "reset" });
+    await runStep({ n: samplesForU(u), sync: `f_${frameIdx}`, snapshot: snapPath });
+
+    if (frameIdx % 8 === 0 || i === TOTAL_SIM_FRAMES - 1) {
       const elapsed = (performance.now() - t0) / 1000;
-      const eta = (elapsed / frameIdx) * (totalTargetFrames - frameIdx);
+      const eta = (elapsed / frameIdx) * (TOTAL_SIM_FRAMES - frameIdx);
       console.log(
-        `  [${frameIdx}/${totalTargetFrames}] ${act.id} u=${u.toFixed(2)} (${m.from}→${m.to} ${Math.round(m.t * 100)}%) · ` +
+        `  [${frameIdx}/${TOTAL_SIM_FRAMES}] u=${u.toFixed(3)} (t=${(i * DT).toFixed(2)}s, ${samplesForU(u)} spp) · ` +
           `${elapsed.toFixed(0)}s elapsed · ETA ${eta.toFixed(0)}s`,
       );
+    }
+  }
+} else {
+  // --fast 1-spp live preview
+  send({ cmd: "lockstep", dt: DT });
+  await runStep({ n: 12, sync: "fast_warmup" });
+  // Restart fly-in cleanly after denoiser temporal warmup
+  send({ cmd: "event", type: "toggleFlyIn", payload: {} });
+  send({ cmd: "event", type: "toggleFlyIn", payload: {} });
+  for (let i = 0; i < TOTAL_SIM_FRAMES; i++) {
+    frameIdx++;
+    const snapPath = join(framesDir, `frame_${String(frameIdx).padStart(4, "0")}.png`);
+    await runStep({ n: 1, sync: `f_${frameIdx}`, snapshot: snapPath });
+    if (frameIdx % 30 === 0 || i === TOTAL_SIM_FRAMES - 1) {
+      const elapsed = (performance.now() - t0) / 1000;
+      console.log(`  [${frameIdx}/${TOTAL_SIM_FRAMES}] u=${(i / TOTAL_SIM_FRAMES).toFixed(2)} · ${elapsed.toFixed(1)}s elapsed`);
     }
   }
 }
@@ -323,32 +274,11 @@ if (exitCode !== 0) {
   throw new Error(`Renderer exited with code ${exitCode}`);
 }
 
-if (existsSync(frameLogPath)) {
-  const lines = readFileSync(frameLogPath, "utf8").trim().split("\n").filter(Boolean);
-  const gpus: number[] = [];
-  const traces: number[] = [];
-  let rebuilds = 0;
-  let recon = "";
-  let scale = 0;
-  for (const line of lines) {
-    try {
-      const row = JSON.parse(line) as { gpu?: number; trace?: number; rebuild?: number; reconstruction?: string; scale?: number };
-      if (typeof row.gpu === "number" && row.gpu > 0) gpus.push(row.gpu);
-      if (typeof row.trace === "number" && row.trace > 0) traces.push(row.trace);
-      if (typeof row.rebuild === "number" && row.rebuild > 0) rebuilds++;
-      if (row.reconstruction) recon = row.reconstruction;
-      if (typeof row.scale === "number") scale = row.scale;
-    } catch {
-      // ignore
-    }
-  }
-  gpus.sort((a, b) => a - b);
-  traces.sort((a, b) => a - b);
-  const pct = (arr: number[], p: number) => arr[Math.min(arr.length - 1, Math.floor(arr.length * p))] ?? 0;
-  const wallSec = (performance.now() - t0) / 1000;
-  console.log(`\n✓ Recorded ${frameIdx} output frames in ${wallSec.toFixed(1)}s (${lines.length} total GPU passes)`);
-  console.log(`  Reconstruction: ${recon} · ${WIDTH}x${HEIGHT} · scale=${scale.toFixed(2)} · rebuilds=${rebuilds}`);
-  console.log(
-    `  Per-pass GPU ms: p50=${pct(gpus, 0.5).toFixed(2)} ms, p95=${pct(gpus, 0.95).toFixed(2)} ms · trace p50=${pct(traces, 0.5).toFixed(2)} ms`,
-  );
-}
+const wallSec = (performance.now() - t0) / 1000;
+snapshotGpuMs.sort((a, b) => a - b);
+const pct = (arr: number[], p: number) => arr[Math.min(arr.length - 1, Math.floor(arr.length * p))] ?? 0;
+console.log(`\n✓ Recorded ${frameIdx} output frames in ${wallSec.toFixed(1)}s`);
+console.log(
+  `  Reconstruction: ${RECON} · ${WIDTH}x${HEIGHT} · scale=${SCALE.toFixed(2)} · ` +
+    `Per-pass GPU ms: p50=${pct(snapshotGpuMs, 0.5).toFixed(2)} ms, p95=${pct(snapshotGpuMs, 0.95).toFixed(2)} ms`,
+);

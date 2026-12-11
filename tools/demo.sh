@@ -1,9 +1,14 @@
 #!/bin/sh
 # Launch the interactive unified walkable Tokyo city in ThreeRT's native real-time path tracer.
-# Usage: ./tools/demo.sh [golden|day|dusk|night]
+# Usage: ./tools/demo.sh [golden|day|dusk|night|flyin]
 set -eu
 cd "$(dirname "$0")/.."
-mood="${1:-golden}"
+arg="${1:-golden}"
+if [ "$arg" = "flyin" ]; then
+  room="walk-golden-flyin"
+else
+  room="walk-${arg}"
+fi
 node tools/bundle.ts >/dev/null
 
 pixels_per_point=1
@@ -29,7 +34,7 @@ fi
 
 exec "$BIN" play out/walk-street.js \
   --assets . \
-  --room "walk-${mood}" \
+  --room "$room" \
   --presets engine/presets \
   --width "$width" \
   --height "$height" \

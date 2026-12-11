@@ -1,27 +1,27 @@
-// WalkRT — Unified Walkable Tokyo City (ThreeRT real-time hardware path tracer)
+// WalkRT — Unified Walkable Tokyo City powered by Nanite-style Cluster-DAG Streaming (ThreeRT HW Path Tracer)
 //
-// ONE continuous 3D Tokyo world uniting 4 scales simultaneously:
-//   1. Aoyama-Koji Walkable Shopping Street (1.65 m eye level: wet asphalt, storefronts, Meshy PBR props, rigged commuters)
-//   2. Shitamachi Residential Rooftop Quarter (19 m: kawara tile roofs, rooftop gardens, laundry racks, tripod water tank, power lines)
-//   3. Multi-Level Japanese Railway Viaduct Junction (46 m: 6 ground tracks, blue steel viaduct, station canopies, animated bullet trains)
-//   4. Vast Backlit Tokyo Skyline & Sweeping Curved Shuto Expressway Interchange (290 m aerial to 2.2+ km horizon)
+// ONE continuous 3D Tokyo world uniting 4 scales simultaneously via an out-of-core 410-cluster hierarchical DAG:
+//   1. Aoyama-Koji Walkable Shopping Street (1.66 m eye level: damp porous asphalt, storefronts, Meshy PBR props, rigged walkers)
+//   2. Shitamachi Residential Rooftop Quarter (20 m: kawara tile roofs, rooftop gardens, laundry racks, tripod water tank)
+//   3. Multi-Level Japanese Railway Viaduct Junction (55 m: 6 ground tracks, blue steel viaduct, station canopies, bullet trains)
+//   4. Vast Backlit Tokyo Skyline & Sweeping Curved Shuto Expressway Interchange (275 m aerial to 3.6+ km horizon)
 //
 // Controls (click viewport to capture mouse; Esc to release):
 //   W A S D   Walk (1.8 m/s stroll; Shift to jog 4.2 m/s; auto curb step-up & wall collision)
 //   Mouse     Look around
-//   1 / 2 / 3 / 4   Golden Hour / Daylight / Blue-Hour Dusk / Rainy Night (T cycles)
+//   C         Continuous 300 m -> 1.66 m Unbroken Fly-In Tour (with live lighting sweep & Nanite DAG streaming!)
+//   1 / 2 / 3 / 4   Golden Hour / Daylight / Blue-Hour Dusk / Filmic Rainy Night (T cycles)
 //   R         Toggle Rain & Wet Puddles (smooth real-time wetness ramp)
 //   V         Cycle curated Hero Viewpoints across all 4 unified city zones
-//   G         Toggle Guided Walking Tour
-//   F         Toggle Walking vs Free-Fly camera (Space/E up, C/Q down)
-//   M         Toggle MetalFX / ThreeRT Built-in Denoiser
-//   B         Toggle Meshy 7.5 vs Procedural street hero assets (A/B comparison)
+//   G         Toggle Street-Level Guided Walking Stroll
+//   F         Toggle Walking vs Free-Fly camera (Space/E up, Q/Ctrl down)
+//   N         Print live Nanite Cluster-DAG cut & streaming telemetry
+//   M         Toggle Native 1.0x Built-in Denoiser (default) vs Upscaled MetalFX / DLSS-RR
 
 import {
   Color,
   DirectionalLight,
   ExponentialHeightFog,
-  GLTFModel,
   Group,
   PerspectiveCamera,
   PointLight,
@@ -30,33 +30,15 @@ import {
   SkyAtmosphere,
   SpotLight,
   rendering,
+  type MeshStandardMaterial,
 } from "@threert/scene";
 import { defineGame, type FrameContext } from "@threert/gameplay";
-import { MaterialBatcher, makeRng, type V3 } from "./builder.ts";
+import type { V3 } from "./builder.ts";
+import { roadCrownY } from "./buildings.ts";
+import { LivingTokyoSystem, sampleExpresswayCurves } from "./living.ts";
 import { createStreetMaterials, type StreetMaterials } from "./materials.ts";
-import { buildAlleyWalls, buildHeroBuilding, buildStreetscape, buildUrbanBackdrop, roadCrownY, type BuildingSpec } from "./buildings.ts";
-import { buildShitamachiQuarter } from "./shitamachi.ts";
-import { buildRailwayJunction, type RailwayTrainSystem } from "./railway.ts";
-import { buildShinjukuSkyline } from "./skyline.ts";
-import { buildSplineExpressway, LivingTokyoSystem } from "./living.ts";
-import {
-  addAnchoredPad,
-  addBicycle,
-  addBollards,
-  addCafeTableSet,
-  addCrossingSignal,
-  addCurbWeeds,
-  addFallenLeaves,
-  addLanternGarland,
-  addMenuEasel,
-  addPedestrianLamp,
-  addProcHydrant,
-  addProcPlanter,
-  addProcPostbox,
-  addProcScooter,
-  addStreetTree,
-  addVendingMachine,
-} from "./props.ts";
+import { NaniteClusterDAG } from "./nanite-dag.ts";
+import { RailwayTrainSystem } from "./railway.ts";
 
 type Mood = "golden" | "day" | "dusk" | "night";
 
@@ -98,11 +80,11 @@ const MOODS: Record<Mood, MoodPreset> = {
     fogFalloff: 0.0024,
     fogColor: [0.80, 0.82, 0.84],
     fogVol: false,
-    signNits: 72,
-    interiorNits: 195,
-    lampNits: 460,
-    lightScale: 1.25,
-    facadeWinPower: 0.72,
+    signNits: 64,
+    interiorNits: 175,
+    lampNits: 380,
+    lightScale: 1.15,
+    facadeWinPower: 0.68,
     leafBacklit: 220,
     canvasBacklit: 105,
     winDayNits: 65,
@@ -122,7 +104,7 @@ const MOODS: Record<Mood, MoodPreset> = {
     fogColor: [0.70, 0.78, 0.90],
     fogVol: false,
     signNits: 18,
-    interiorNits: 220,
+    interiorNits: 210,
     lampNits: 60,
     lightScale: 0.78,
     facadeWinPower: 0.04,
@@ -134,48 +116,48 @@ const MOODS: Record<Mood, MoodPreset> = {
   dusk: {
     sunElev: 3.0,
     sunAzim: 26,
-    sunLux: 28000,
-    sunColor: 0xff9a5a,
-    ev: 6.6,
-    mieScale: 9.0,
-    wetTarget: 0.92,
-    rainTarget: 0.12,
-    fogDensity: 0.0018,
-    fogFalloff: 0.012,
-    fogColor: [0.10, 0.12, 0.22],
-    fogVol: true,
-    signNits: 95,
-    interiorNits: 75,
-    lampNits: 360,
-    lightScale: 1.45,
-    facadeWinPower: 1.35,
+    sunLux: 26000,
+    sunColor: 0xffad78,
+    ev: 6.85,
+    mieScale: 5.4,
+    wetTarget: 0.82,
+    rainTarget: 0.14,
+    fogDensity: 0.00095,
+    fogFalloff: 0.0085,
+    fogColor: [0.14, 0.17, 0.24],
+    fogVol: false,
+    signNits: 44,
+    interiorNits: 38,
+    lampNits: 190,
+    lightScale: 0.92,
+    facadeWinPower: 0.92,
     leafBacklit: 0,
     canvasBacklit: 0,
     winDayNits: 0,
-    winNightNits: 42,
+    winNightNits: 24,
   },
   night: {
     sunElev: -32,
     sunAzim: 0,
     sunLux: 0,
     sunColor: 0x99b2dd,
-    ev: 4.3,
-    mieScale: 9.0,
-    wetTarget: 1.0,
-    rainTarget: 0.55,
-    fogDensity: 0.0028,
-    fogFalloff: 0.018,
-    fogColor: [0.018, 0.024, 0.045],
-    fogVol: true,
-    signNits: 72,
-    interiorNits: 42,
-    lampNits: 290,
-    lightScale: 1.7,
-    facadeWinPower: 1.45,
+    ev: 4.85,
+    mieScale: 5.5,
+    wetTarget: 0.94,
+    rainTarget: 0.42,
+    fogDensity: 0.00135,
+    fogFalloff: 0.0095,
+    fogColor: [0.052, 0.064, 0.086],
+    fogVol: false,
+    signNits: 30,
+    interiorNits: 24,
+    lampNits: 165,
+    lightScale: 0.78,
+    facadeWinPower: 0.82,
     leafBacklit: 0,
     canvasBacklit: 0,
     winDayNits: 0,
-    winNightNits: 52,
+    winNightNits: 19,
   },
 };
 
@@ -188,91 +170,129 @@ export interface HeroView {
 }
 
 const HERO_VIEWS: HeroView[] = [
-  { name: "Aoyama-Koji Shopping Street (1.65 m)", pos: [-1.1, 1.65, -24.5], target: [0.2, 3.0, 12.0], fov: 48, fly: false },
-  { name: "Shitamachi Rooftops & Tripod Tank (19 m)", pos: [74.0, 19.6, 8.0], target: [148.0, 13.5, 42.0], fov: 34, fly: true },
-  { name: "Multi-Level Railway Viaduct & Bullet Trains (55 m)", pos: [96.0, 56.0, 10.0], target: [182.0, 8.5, 56.0], fov: 34, fly: true },
+  { name: "Aoyama-Koji Shopping Street (1.66 m)", pos: [-0.35, 1.66, -24.5], target: [0.15, 2.55, 12.0], fov: 47, fly: false },
+  { name: "Shitamachi Rooftops & Tripod Tank (20 m)", pos: [74.0, 19.6, 8.0], target: [148.0, 13.5, 42.0], fov: 34, fly: true },
+  { name: "Multi-Level Railway Viaduct & Bullet Trains (56 m)", pos: [96.0, 56.0, 10.0], target: [182.0, 8.5, 56.0], fov: 34, fly: true },
   { name: "Backlit Tokyo Skyline & Shuto Expressway (275 m)", pos: [-195.0, 275.0, -215.0], target: [440.0, 76.0, 440.0], fov: 31, fly: true },
-  { name: "Lantern Alley (Yokocho)", pos: [2.2, 1.65, 6.7], target: [18.0, 2.5, 6.7], fov: 48, fly: false },
+  { name: "Lantern Alley (Yokocho)", pos: [2.2, 1.66, 6.7], target: [18.0, 2.5, 6.7], fov: 47, fly: false },
 ];
 
-const BUILDINGS: BuildingSpec[] = [
-  // West Side (x = -6.1, facing +X)
-  {
-    id: "w_bakery", side: "west", z0: -40, z1: -27.2, depth: 11, floors: 4, floorH: 3.15,
-    facade: "brickWarm", trim: "concrete", fascia: "f_bakery", blade: "b_bakery", bladeY: 5.0,
-    interior: "int_bakery", canopy: "awning_navy", balconies: true,
-    shopLightColor: 0xffd59e, shopLightIntensity: 380,
-  },
-  {
-    id: "w_cafe", side: "west", z0: -27, z1: -13.2, depth: 10.5, floors: 3, floorH: 3.25,
-    facade: "brickDark", trim: "darkWood", fascia: "f_cafe", blade: "b_cafe", bladeY: 4.8,
-    interior: "int_cafe", canopy: "awning_ochre", balconies: true,
-    shopLightColor: 0xffc680, shopLightIntensity: 440,
-  },
-  {
-    id: "w_books", side: "west", z0: -13, z1: -1.2, depth: 10, floors: 3, floorH: 3.1,
-    facade: "tileCream", trim: "cedar", fascia: "f_books", blade: "b_books", bladeY: 5.2,
-    interior: "int_books", canopy: "eaves_tile", koshi: true, pitchedRoof: true,
-    shopLightColor: 0xffd28f, shopLightIntensity: 360, poster: "poster_jazz",
-  },
-  {
-    id: "w_gallery", side: "west", z0: -1, z1: 12.2, depth: 12, floors: 5, floorH: 3.45,
-    facade: "concreteArch", trim: "concrete", fascia: "f_gallery", blade: "b_gallery", bladeY: 7.4,
-    interior: "int_gallery", canopy: "flat_dark", balconies: false,
-    shopLightColor: 0xf4f1ea, shopLightIntensity: 420, poster: "poster_art",
-  },
-  {
-    id: "w_vinyl", side: "west", z0: 12.4, z1: 25.8, depth: 11, floors: 4, floorH: 3.3,
-    facade: "tileSlate", trim: "darkWood", fascia: "f_vinyl", blade: "b_vinyl", bladeY: 5.5,
-    interior: "int_vinyl", canopy: "awning_burgundy", balconies: true,
-    shopLightColor: 0xffbc68, shopLightIntensity: 390,
-  },
-  {
-    id: "w_mart", side: "west", z0: 26, z1: 40, depth: 11.5, floors: 4, floorH: 3.1,
-    facade: "plasterBeige", trim: "concrete", fascia: "f_mart",
-    interior: "int_bakery", canopy: "flat_dark", balconies: true,
-    shopLightColor: 0xecf6ff, shopLightIntensity: 480,
-  },
+// =============================================================================
+// Unbroken Single-Take 274 m -> 1.66 m Continuous Fly-In Spline (Zero Cuts!)
+// Fritsch-Butland Monotone Piecewise Cubic Hermite interpolation guarantees C1
+// velocity continuity with strictly zero vertical overshoot when settling onto
+// 1.66 m eye-level walking!
+// =============================================================================
+export const FLYIN_DURATION = 16.0;
+const FLYIN_RAIL_CROSS_SEC = 0.34 * FLYIN_DURATION; // 5.44 s: exact crossing of both bullet trains at u = 0.34
 
-  // East Side (x = +6.1, facing -X; split cleanly by Lantern Alley at z = 3.8..9.6)
-  {
-    id: "e_bar", side: "east", z0: -40, z1: -26.2, depth: 11, floors: 4, floorH: 3.35,
-    facade: "claddingDark", trim: "concrete", fascia: "f_bar", blade: "b_bar", bladeY: 5.8,
-    interior: "int_vinyl", canopy: "flat_dark", balconies: true,
-    shopLightColor: 0xffbe73, shopLightIntensity: 340, poster: "poster_jazz",
-  },
-  {
-    id: "e_florist", side: "east", z0: -26, z1: -13.2, depth: 10.5, floors: 3, floorH: 3.15,
-    facade: "brickWhite", trim: "cedar", fascia: "f_florist", blade: "b_florist", bladeY: 4.9,
-    interior: "int_gallery", canopy: "awning_forest", balconies: true,
-    shopLightColor: 0xfff0d6, shopLightIntensity: 380,
-  },
-  {
-    id: "e_ramen", side: "east", z0: -13, z1: -3.4, depth: 10, floors: 3, floorH: 3.05,
-    facade: "stuccoWhite", trim: "darkWood", fascia: "f_ramen", blade: "b_ramen", bladeY: 4.7,
-    interior: "int_ramen", canopy: "eaves_tile", noren: "n_ramen", koshi: true, pitchedRoof: true,
-    shopLightColor: 0xffb35e, shopLightIntensity: 460,
-  },
-  {
-    id: "e_wagashi", side: "east", z0: -3.2, z1: 3.7, depth: 8.5, floors: 2, floorH: 3.0,
-    facade: "stuccoWhite", trim: "cedar", fascia: "f_wagashi", blade: "b_wagashi", bladeY: 4.4,
-    interior: "int_cafe", canopy: "eaves_tile", noren: "n_tea", pitchedRoof: true,
-    shopLightColor: 0xffcf88, shopLightIntensity: 370,
-  },
-  // --- East Lantern Alley Opening: z = 3.8 .. 9.6 ---
-  {
-    id: "e_izakaya", side: "east", z0: 9.7, z1: 23.8, depth: 10, floors: 3, floorH: 3.1,
-    facade: "brickWarm", trim: "darkWood", fascia: "f_izakaya", blade: "b_izakaya", bladeY: 5.0,
-    interior: "int_ramen", canopy: "eaves_tile", noren: "n_sake", koshi: true, pitchedRoof: true,
-    shopLightColor: 0xffb15c, shopLightIntensity: 470,
-  },
-  {
-    id: "e_tailor", side: "east", z0: 24, z1: 40, depth: 11.5, floors: 4, floorH: 3.25,
-    facade: "tileCream", trim: "concrete", fascia: "f_tailor",
-    interior: "int_books", canopy: "awning_burgundy", balconies: true,
-    shopLightColor: 0xffd7a0, shopLightIntensity: 360, poster: "poster_art",
-  },
+interface FlyInKeyframe {
+  u: number;
+  pos: V3;
+  target: V3;
+  fov: number;
+}
+
+const FLYIN_KEYS: FlyInKeyframe[] = [
+  // 0.00 (0.0s): 274 m macro aerial skyline & curved Shuto Expressway (Golden Hour)
+  { u: 0.00, pos: [-195.0, 274.0, -215.0], target: [440.0, 76.0, 440.0], fov: 31.0 },
+  // 0.14 (2.2s): Descending smoothly across southwest Tokyo blocks
+  { u: 0.14, pos: [ -92.0, 168.0, -122.0], target: [335.0, 48.0, 290.0], fov: 32.2 },
+  // 0.24 (3.8s): Sweeping northeast toward multi-level railway junction
+  { u: 0.24, pos: [  16.0,  94.0,  -38.0], target: [225.0, 20.0, 118.0], fov: 33.3 },
+  // 0.34 (5.44s): 57 m hero railway viaduct & crossing Shinkansen bullet trains!
+  { u: 0.34, pos: [  88.0,  57.0,    6.0], target: [182.0,  9.2,  56.0], fov: 34.0 },
+  // 0.43 (6.9s): Banking gently down toward Shitamachi residential rooftops
+  { u: 0.43, pos: [  89.0,  34.5,   11.5], target: [164.0, 12.2,  48.5], fov: 34.5 },
+  // 0.52 (8.3s): 20 m hero Shitamachi kawara rooftops, laundry & stainless tripod water tank!
+  { u: 0.52, pos: [  73.5,  20.2,    7.8], target: [148.0, 13.5,  42.0], fov: 34.8 },
+  // 0.61 (9.8s): Gliding 8 m cleanly above rooftop parapets while banking toward Aoyama-Koji & skyline
+  { u: 0.61, pos: [  40.0,  25.2,  -23.0], target: [  4.0, 11.5,  16.0], fov: 37.5 },
+  // 0.69 (11.0s): Aligning into open Aoyama-Koji south plaza in luminous blue-hour dusk
+  { u: 0.69, pos: [   1.8,  17.6,  -42.0], target: [  0.1,  5.2,   6.0], fov: 41.5 },
+  // 0.76 (12.2s): Smooth descent down open 12.2 m avenue as dusk settles into rainy night
+  { u: 0.76, pos: [   0.14,  5.6,  -34.2], target: [  0.12, 2.7,   8.0], fov: 45.2 },
+  // 0.82 (13.1s): Passing 7.46 m cleanly beneath first overhead wire (z=-26.8, y=9.2m)
+  { u: 0.82, pos: [   0.06,  1.74, -26.8], target: [  0.10, 2.40, 13.0], fov: 46.8 },
+  // 0.91 (14.6s): Calm human eye-level walk (1.66 m) past damp asphalt, bistro tables & rigged walkers
+  { u: 0.91, pos: [   0.05,  1.66, -21.8], target: [  0.10, 2.36, 17.5], fov: 47.0 },
+  // 1.00 (16.0s): Continuing unhurried 1.66 m walk down filmic rainy-night Aoyama-Koji
+  { u: 1.00, pos: [   0.05,  1.66, -17.0], target: [  0.12, 2.34, 22.0], fov: 47.0 },
 ];
+
+function buildMonotoneChannel(us: number[], vs: number[], softStart = true) {
+  const n = us.length;
+  const d = new Array<number>(n - 1);
+  for (let i = 0; i < n - 1; i++) {
+    d[i] = (vs[i + 1] - vs[i]) / Math.max(1e-6, us[i + 1] - us[i]);
+  }
+  const m = new Array<number>(n);
+  m[0] = softStart ? d[0] * 0.45 : d[0];
+  m[n - 1] = d[n - 2];
+  for (let i = 1; i < n - 1; i++) {
+    if (d[i - 1] * d[i] <= 0) {
+      m[i] = 0;
+    } else {
+      const h0 = us[i] - us[i - 1];
+      const h1 = us[i + 1] - us[i];
+      const w1 = 2 * h1 + h0;
+      const w2 = h1 + 2 * h0;
+      m[i] = (w1 + w2) / (w1 / d[i - 1] + w2 / d[i]);
+    }
+  }
+  return (rawU: number): number => {
+    const u = Math.max(us[0], Math.min(us[n - 1], rawU));
+    let i = 0;
+    while (i + 2 < n && us[i + 1] <= u) i++;
+    const h = Math.max(1e-6, us[i + 1] - us[i]);
+    const t = (u - us[i]) / h;
+    const t2 = t * t;
+    const t3 = t2 * t;
+    return (
+      (2 * t3 - 3 * t2 + 1) * vs[i] +
+      (t3 - 2 * t2 + t) * h * m[i] +
+      (-2 * t3 + 3 * t2) * vs[i + 1] +
+      (t3 - t2) * h * m[i + 1]
+    );
+  };
+}
+
+const FLYIN_US = FLYIN_KEYS.map((k) => k.u);
+const evalPosX = buildMonotoneChannel(FLYIN_US, FLYIN_KEYS.map((k) => k.pos[0]));
+const evalPosY = buildMonotoneChannel(FLYIN_US, FLYIN_KEYS.map((k) => k.pos[1]));
+const evalPosZ = buildMonotoneChannel(FLYIN_US, FLYIN_KEYS.map((k) => k.pos[2]));
+const evalTgtX = buildMonotoneChannel(FLYIN_US, FLYIN_KEYS.map((k) => k.target[0]));
+const evalTgtY = buildMonotoneChannel(FLYIN_US, FLYIN_KEYS.map((k) => k.target[1]));
+const evalTgtZ = buildMonotoneChannel(FLYIN_US, FLYIN_KEYS.map((k) => k.target[2]));
+const evalFov  = buildMonotoneChannel(FLYIN_US, FLYIN_KEYS.map((k) => k.fov));
+
+export function sampleFlyInPose(rawU: number): {
+  pos: V3;
+  target: V3;
+  fov: number;
+  mood: { from: Mood; to: Mood; t: number };
+} {
+  const u = Math.max(0, Math.min(1, rawU));
+  const pos: V3 = [evalPosX(u), evalPosY(u), evalPosZ(u)];
+  const target: V3 = [evalTgtX(u), evalTgtY(u), evalTgtZ(u)];
+  const fov = evalFov(u);
+
+  // Synchronized continuous atmosphere transition:
+  //   0.00..0.34 (Aerial -> Railway): Golden Afternoon -> Warm Grazing Sunset
+  //   0.34..0.68 (Railway -> Rooftops -> Canyon mouth): Warm Sunset -> Luminous Blue-Hour Dusk
+  //   0.68..0.86 (Street canyon descent): Blue-Hour Dusk -> Restrained 35mm Filmic Rainy Night
+  //   0.86..1.00 (1.66 m street walk): Settled Filmic Rainy Night
+  let moodSpec: { from: Mood; to: Mood; t: number };
+  if (u < 0.34) {
+    moodSpec = { from: "golden", to: "dusk", t: (u / 0.34) * 0.36 };
+  } else if (u < 0.68) {
+    moodSpec = { from: "golden", to: "dusk", t: 0.36 + ((u - 0.34) / 0.34) * 0.64 };
+  } else {
+    moodSpec = { from: "dusk", to: "night", t: Math.min(1, (u - 0.68) / 0.18) };
+  }
+
+  return { pos, target, fov, mood: moodSpec };
+}
 
 // ---------------------------------------------------------------- runtime state
 let scene: Scene;
@@ -283,9 +303,7 @@ let rainCurtain: RainCurtain;
 let mats: StreetMaterials;
 let lightsGroup: Group;
 let facadeGroup: Group;
-let meshyPropsGroup: Group;
-let procPropsGroup: Group;
-let useMeshy = true;
+let naniteDag: NaniteClusterDAG | null = null;
 let mood: Mood = "golden";
 let activePreset: MoodPreset = MOODS.golden;
 let blendActive = false;
@@ -297,6 +315,8 @@ let curWet = 0.08;
 let curRain = 0.0;
 let livingCity: LivingTokyoSystem | null = null;
 let trainSystem: RailwayTrainSystem | null = null;
+let lastNaniteLogSec = -10;
+let simElapsedSec = 0;
 
 const cam = {
   pos: [...HERO_VIEWS[0].pos] as V3,
@@ -304,11 +324,13 @@ const cam = {
   pitch: 0,
   fly: false,
   tour: false,
+  flyIn: false,
+  flyInT: 0,
   tourT: 0,
   viewIdx: 0,
   stridePhase: 0,
   bobAmp: 0,
-  eyeY: 1.65,
+  eyeY: 1.66,
   flySpeed: 12,
 };
 
@@ -343,14 +365,6 @@ function clampWalkPos(x: number, z: number): [number, number] {
   return [Math.max(-5.35, Math.min(5.35, x)), Math.max(-42.5, Math.min(43.5, z))];
 }
 
-function setMeshyMode(on: boolean) {
-  useMeshy = on;
-  meshyPropsGroup.visible = on;
-  procPropsGroup.visible = !on;
-  meshyPropsGroup.position.y = on ? 0 : -500;
-  procPropsGroup.position.y = on ? -500 : 0;
-}
-
 function setDenoiser(upscaled: boolean) {
   metalfx = upscaled;
   rendering.set(
@@ -375,6 +389,23 @@ function lerpHex(a: number, b: number, t: number): number {
 
 function moodSkyLight(m: Mood): number {
   return m === "day" ? 1.15 : m === "golden" ? 1.28 : 1.0;
+}
+
+function updateLightIntensities(p: MoodPreset, nightLampFactor: number, cameraPos: V3) {
+  // Smoothly attenuate local street PointLights/SpotLights beyond 140..260 m so high-altitude aerial views
+  // pay zero local-light sampling noise and descend into the street with zero light popping!
+  const distStreet = Math.hypot(cameraPos[0], Math.max(0, cameraPos[1] - 6), cameraPos[2]);
+  const distFade = 1 - Math.max(0, Math.min(1, (distStreet - 135) / 115));
+  const smoothFade = distFade * distFade * (3 - 2 * distFade);
+
+  for (const child of lightsGroup.children) {
+    if (child instanceof PointLight || child instanceof SpotLight) {
+      const base = (child.userData.baseIntensity as number | undefined) ?? child.intensity;
+      const grp = child.userData.group as string | undefined;
+      const isNightFixture = grp === "lamp" || grp === "lantern" || grp === "sign";
+      child.intensity = base * p.lightScale * (isNightFixture ? nightLampFactor : 1) * smoothFade;
+    }
+  }
 }
 
 function applyPresetState(
@@ -413,30 +444,22 @@ function applyPresetState(
   }
 
   mats.atlasSignLit.emissiveIntensity = p.signNits;
-  mats.atlasLanternWarm.emissiveIntensity = p.signNits * 0.95;
-  mats.atlasLanternRed.emissiveIntensity = p.signNits * 0.88;
-  mats.atlasVendingLit.emissiveIntensity = Math.min(34, p.signNits * 0.35);
+  mats.atlasLanternWarm.emissiveIntensity = p.signNits * 0.92;
+  mats.atlasLanternRed.emissiveIntensity = p.signNits * 0.85;
+  mats.atlasVendingLit.emissiveIntensity = Math.min(28, p.signNits * 0.42);
   mats.atlasInteriorLit.emissiveIntensity = p.interiorNits;
-  mats.cafePendant.emissiveIntensity = p.interiorNits * 2.1;
-  mats.warmBulb.emissiveIntensity = p.interiorNits * 2.4;
+  mats.cafePendant.emissiveIntensity = p.interiorNits * 1.9;
+  mats.warmBulb.emissiveIntensity = p.interiorNits * 2.1;
   mats.streetLampGlobe.emissiveIntensity = p.lampNits;
   facadeGroup.power = p.facadeWinPower;
 
-  for (const child of lightsGroup.children) {
-    if (child instanceof PointLight || child instanceof SpotLight) {
-      const base = (child.userData.baseIntensity as number | undefined) ?? child.intensity;
-      const grp = child.userData.group as string | undefined;
-      const isNightFixture = grp === "lamp" || grp === "lantern" || grp === "sign";
-      child.intensity = base * p.lightScale * (isNightFixture ? nightLampFactor : 1);
-    }
-  }
+  updateLightIntensities(p, nightLampFactor, cam.pos);
 
   if (snapWeather) {
     curWet = rainOverride === null ? p.wetTarget : rainOverride ? 1.0 : 0.0;
-    curRain = rainOverride === null ? p.rainTarget : rainOverride ? 0.65 : 0.0;
+    curRain = rainOverride === null ? p.rainTarget : rainOverride ? 0.48 : 0.0;
     scene.wetness = curWet;
     scene.rain = curRain;
-    rainCurtain.visible = curRain > 0.002;
   }
 }
 
@@ -444,16 +467,32 @@ function applyMood(next: Mood, camera: PerspectiveCamera, snapWeather = false) {
   blendActive = false;
   mood = next;
   curNightFactor = next === "dusk" || next === "night" ? 1 : 0;
+  if (next === "night") {
+    sky.glow.setRGB(0.36, 0.44, 0.56);
+    sky.glowIntensity = 1.05;
+    sky.horizonGlow.setRGB(0.44, 0.49, 0.58);
+    sky.horizonGlowIntensity = 0.72;
+  } else if (next === "dusk") {
+    sky.glow.setRGB(0.42, 0.50, 0.66);
+    sky.glowIntensity = 0.42;
+    sky.horizonGlow.setRGB(0.82, 0.72, 0.66);
+    sky.horizonGlowIntensity = 0.44;
+  } else {
+    sky.glow.setRGB(0.76, 0.86, 1.18);
+    sky.glowIntensity = 0.045;
+    sky.horizonGlow.setRGB(1.12, 1.05, 0.94);
+    sky.horizonGlowIntensity = 0.24;
+  }
   const p = MOODS[mood];
   applyPresetState(
     p,
     mood === "day" ? 0 : 1,
     moodSkyLight(mood),
-    p.fogVol ? 0.55 : 0,
+    p.fogVol ? 0.22 : 0,
     camera,
     snapWeather,
   );
-  console.log(`WalkRT · mood=${mood} · 1 Golden / 2 Day / 3 Dusk / 4 Night · V Cycle 4 Unified Views · F Fly`);
+  console.log(`WalkRT · mood=${mood} · C 300m→1.66m Fly-In · N Nanite Stats · 1-4 Mood · V Views`);
 }
 
 function blendMood(from: Mood, to: Mood, rawT: number, camera: PerspectiveCamera) {
@@ -463,7 +502,6 @@ function blendMood(from: Mood, to: Mood, rawT: number, camera: PerspectiveCamera
   blendActive = true;
   mood = t < 0.5 ? from : to;
 
-  // Physically matched exposure & sun curves so mid-sunset and blue-hour twilight stay crisp & balanced
   const goldenToDusk = a.sunElev >= 10 && b.sunElev <= 5 && b.sunElev >= 0;
   const duskToNight = a.sunElev > 0 && a.sunElev <= 6 && b.sunElev < -10;
   const s = t * t * (3 - 2 * t);
@@ -477,7 +515,6 @@ function blendMood(from: Mood, to: Mood, rawT: number, camera: PerspectiveCamera
       ? lerp(a.sunLux, b.sunLux, Math.pow(t, 1.35))
       : lerp(a.sunLux, b.sunLux, t);
 
-  // Keep Mie haze & fog crisp during continuous golden→dusk sweeps (prevents orange soup on elevated views)
   const effectiveMieB = to === "dusk" ? Math.min(b.mieScale, 5.2) : b.mieScale;
   const effectiveFogB = to === "dusk" ? Math.min(b.fogDensity, 0.00085) : b.fogDensity;
 
@@ -509,10 +546,22 @@ function blendMood(from: Mood, to: Mood, rawT: number, camera: PerspectiveCamera
     winNightNits: lerp(a.winNightNits, b.winNightNits, s),
   };
 
-  // Lift twilight blue-hour ambient sky glow smoothly so viaduct/rooftops keep cool blue fill as sun sets
-  const blueHourGlow = duskToNight ? lerp(0.14, 0.09, s) : goldenToDusk ? lerp(0.045, 0.14, s) : 0.045;
-  sky.glowIntensity = blueHourGlow;
-  sky.horizonGlowIntensity = duskToNight ? lerp(0.32, 0.12, s) : goldenToDusk ? lerp(0.24, 0.32, s) : 0.24;
+  if (duskToNight) {
+    sky.glow.setRGB(lerp(0.42, 0.36, s), lerp(0.50, 0.44, s), lerp(0.66, 0.56, s));
+    sky.glowIntensity = lerp(0.42, 1.05, s);
+    sky.horizonGlow.setRGB(lerp(0.82, 0.44, s), lerp(0.72, 0.49, s), lerp(0.66, 0.58, s));
+    sky.horizonGlowIntensity = lerp(0.44, 0.72, s);
+  } else if (goldenToDusk) {
+    sky.glow.setRGB(lerp(0.76, 0.42, s), lerp(0.86, 0.50, s), lerp(1.18, 0.66, s));
+    sky.glowIntensity = lerp(0.045, 0.42, s);
+    sky.horizonGlow.setRGB(lerp(1.12, 0.82, s), lerp(1.05, 0.72, s), lerp(0.94, 0.66, s));
+    sky.horizonGlowIntensity = lerp(0.24, 0.44, s);
+  } else {
+    sky.glow.setRGB(0.76, 0.86, 1.18);
+    sky.glowIntensity = 0.045;
+    sky.horizonGlow.setRGB(1.12, 1.05, 0.94);
+    sky.horizonGlowIntensity = 0.24;
+  }
 
   curNightFactor = lerp(
     from === "dusk" || from === "night" ? 1 : 0,
@@ -521,8 +570,7 @@ function blendMood(from: Mood, to: Mood, rawT: number, camera: PerspectiveCamera
   );
   const nightLampFactor = lerp(from === "day" ? 0 : 1, to === "day" ? 0 : 1, Math.min(1, t * 1.4));
   const skyLightIntensity = lerp(moodSkyLight(from), moodSkyLight(to), s);
-  // Only enable volumetric scattering after direct sun drops below twilight threshold (avoids 1-spp sun-ray banding)
-  const volScattering = duskToNight && t > 0.35 ? lerp(0, 0.48, (t - 0.35) / 0.65) : 0;
+  const volScattering = duskToNight && t > 0.4 ? lerp(0, 0.20, (t - 0.4) / 0.6) : 0;
   applyPresetState(p, nightLampFactor, skyLightIntensity, volScattering, camera, true);
 }
 
@@ -536,141 +584,41 @@ function aimCamera(camera: PerspectiveCamera, bobY = 0) {
   );
 }
 
-/** Places scanned Poly Haven CC0 street-level props & Meshy 7.5 hero props grounded on Aoyama-Koji. */
-function placeStreetProps(parent: Group, padBatch: MaterialBatcher, M: StreetMaterials) {
-  const SH = 0.15;
-  const put = (file: string, x: number, y: number, z: number, rotY = 0, scale = 1) => {
-    const m = new GLTFModel(`assets/polyhaven/models/${file}`);
-    m.position.set(x, y, z);
-    m.rotation.y = rotY;
-    if (scale !== 1) m.scale.set(scale, scale, scale);
-    parent.add(m);
-  };
-
-  // Botanical florist greenery spilling onto the East sidewalk
-  put("potted_plant_02_1k.glb", 5.25, SH, -22.2, 0.4, 1.15);
-  put("potted_plant_04_1k.glb", 5.42, SH, -20.8, 1.8, 1.1);
-  put("fern_02_1k.glb", 5.15, SH, -19.2, 0.7, 1.2);
-  put("potted_plant_02_1k.glb", 5.38, SH, -17.1, 2.3, 1.05);
-  put("fern_02_1k.glb", 5.2, SH, -15.4, 1.1, 1.15);
-  put("potted_plant_04_1k.glb", 5.4, SH, -14.3, 0.2, 1.1);
-
-  // Potted plants framing storefronts & Alley entrance
-  put("potted_plant_02_1k.glb", -5.35, SH, -26.2, 0.9, 1.1);
-  put("potted_plant_04_1k.glb", -5.35, SH, -14.1, 2.1, 1.05);
-  put("fern_02_1k.glb", -5.35, SH, -11.9, 0.3, 1.0);
-  put("potted_plant_02_1k.glb", 5.35, SH, 3.0, 1.4, 1.15);
-  put("potted_plant_04_1k.glb", 5.35, SH, 10.5, 0.6, 1.15);
-  put("fern_02_1k.glb", 14.2, SH, 4.35, 0.5, 1.0);
-  put("potted_plant_02_1k.glb", 17.8, SH, 9.05, 2.4, 1.0);
-
-  const yH1 = addAnchoredPad(padBatch, M, -3.22, SH, -13.2, 0.28, 0.20, true);
-  const yH2 = addAnchoredPad(padBatch, M, 3.22, SH, 18.2, 0.28, 0.20, true);
-
-  const yU1 = addAnchoredPad(padBatch, M, -3.35, SH, 12.2, 0.42, 0.34, false);
-  put("utility_box_01_1k.glb", -3.35, yU1 - 0.025, 12.2, Math.PI * 0.5, 0.95);
-  const yU2 = addAnchoredPad(padBatch, M, 3.35, SH, -26.2, 0.42, 0.34, false);
-  put("utility_box_02_1k.glb", 3.35, yU2 - 0.025, -26.2, -Math.PI * 0.5, 0.95);
-
-  put("metal_trash_can_1k.glb", -5.45, SH, -27.4, 0.2, 0.95);
-  put("metal_trash_can_1k.glb", 5.45, SH, 23.6, -0.3, 0.95);
-  put("plastic_crate_01_1k.glb", 13.8, SH, 9.05, 0.15, 1.0);
-  put("plastic_crate_02_1k.glb", 14.5, SH, 9.1, -0.25, 1.0);
-  put("propane_tank_1k.glb", 16.4, SH, 9.15, 0.4, 1.0);
-  put("cardboard_box_01_1k.glb", -5.5, SH, 25.5, 0.3, 0.9);
-
-  // Wall-mounted AC outdoor units on steel L-brackets + refrigerant pipes
-  const ironB = padBatch.get(M.castIronWeathered);
-  const pipeB = padBatch.get(M.plasterTrim);
-  const mountAC = (x: number, y: number, z: number, rotY: number, scale: number, wallDirX: number, wallDirZ: number) => {
-    for (const off of [-0.26, 0.26]) {
-      const bx = x + wallDirZ * off;
-      const bz = z + wallDirX * off;
-      ironB.box(bx - 0.025, y - 0.05, bz - 0.025, bx + 0.025, y + 0.01, bz + 0.025, 1);
-      ironB.tube([[bx - wallDirX * 0.18, y - 0.32, bz - wallDirZ * 0.18], [bx + wallDirX * 0.16, y - 0.01, bz + wallDirZ * 0.16]], 0.016, 5);
+function buildMaterialLookup(M: StreetMaterials): Record<string, MeshStandardMaterial> {
+  const out: Record<string, MeshStandardMaterial> = {};
+  for (const [k, v] of Object.entries(M)) {
+    if (v && typeof v === "object" && "isMaterial" in (v as Record<string, unknown>)) {
+      out[k] = v as MeshStandardMaterial;
+    } else if (Array.isArray(v)) {
+      v.forEach((item, idx) => {
+        if (item && typeof item === "object" && "isMaterial" in item) {
+          out[`${k}_${idx}`] = item as MeshStandardMaterial;
+        }
+      });
     }
-    const px = x - wallDirX * 0.14 + wallDirZ * 0.42;
-    const pz = z - wallDirZ * 0.14 + wallDirX * 0.42;
-    pipeB.tube([[x + wallDirZ * 0.32, y + 0.15, z + wallDirX * 0.32], [px, y + 0.12, pz], [px, y - 1.15, pz]], 0.022, 6);
-    put("exterior_aircon_unit_1k.glb", x, y, z, rotY, scale);
-  };
-  mountAC(15.2, 3.85, 4.15, 0, 0.95, 0, 1);
-  mountAC(21.0, 3.85, 4.15, 0, 0.95, 0, 1);
-  mountAC(18.2, 3.85, 9.25, Math.PI, 0.95, 0, -1);
-  mountAC(-5.9, 4.25, -26.5, Math.PI * 0.5, 0.9, 1, 0);
-  mountAC(5.9, 4.25, -12.6, -Math.PI * 0.5, 0.9, -1, 0);
-  mountAC(-5.9, 7.6, 13.2, Math.PI * 0.5, 0.9, 1, 0);
-
-  put("security_camera_01_1k.glb", -5.9, 3.55, -1.2, Math.PI * 0.35, 0.85);
-  put("security_camera_01_1k.glb", 5.9, 3.55, 3.5, -Math.PI * 0.65, 0.85);
-
-  // Meshy 7.5 PBR hero props (with Procedural A/B toggle via B key)
-  const putMeshy = (file: string, x: number, y: number, z: number, rotY: number, scale: number) => {
-    const m = new GLTFModel(`meshy/${file}`);
-    m.position.set(x, y, z);
-    m.rotation.y = rotY;
-    m.scale.set(scale, scale, scale);
-    meshyPropsGroup.add(m);
-  };
-  const procBatch = new MaterialBatcher();
-
-  putMeshy("hydrant_jp.glb", -3.22, yH1 + 0.952 * 0.43 - 0.008, -13.2, Math.PI * 0.5, 0.43);
-  putMeshy("hydrant_jp.glb", 3.22, yH2 + 0.952 * 0.43 - 0.008, 18.2, -Math.PI * 0.5, 0.43);
-  addProcHydrant(procBatch, M, -3.22, yH1, -13.2);
-  addProcHydrant(procBatch, M, 3.22, yH2, 18.2);
-
-  const yPostPad = addAnchoredPad(padBatch, M, 3.28, SH, -14.8, 0.34, 0.25, true);
-  putMeshy("postbox_jp.glb", 3.28, yPostPad + 0.952 * 0.746 - 0.014, -14.8, -Math.PI * 0.5, 0.746);
-  addProcPostbox(procBatch, M, 3.28, yPostPad, -14.8);
-
-  const scX = 2.08, scZ = -8.8;
-  putMeshy("scooter_cub.glb", scX, roadCrownY(scX) + 0.627 * 0.92 - 0.012, scZ, Math.PI * 0.5 + 0.14, 0.92);
-  addProcScooter(procBatch, M, scX, roadCrownY(scX), scZ, Math.PI * 0.5 + 0.14);
-
-  const bikeY = SH + 0.633 * 0.86 - 0.01;
-  putMeshy("bicycle_jp.glb", -4.92, bikeY, -10.8, Math.PI * 0.48, 0.86);
-  putMeshy("bicycle_jp.glb", 4.92, bikeY, -4.6, Math.PI * 0.53, 0.86);
-  putMeshy("bicycle_jp.glb", 16.5, bikeY, 4.48, 0.08, 0.86);
-  addBicycle(procBatch, M, -4.92, SH, -10.8, Math.PI * 0.48, 0);
-  addBicycle(procBatch, M, 4.92, SH, -4.6, Math.PI * 0.53, 1);
-  addBicycle(procBatch, M, 16.5, SH, 4.48, 0.08, 2);
-
-  const hydScale = 0.54;
-  const hydY = SH + 0.952 * hydScale - 0.008;
-  putMeshy("hydrangea_pot.glb", 4.35, hydY, -19.6, 0.4, hydScale);
-  putMeshy("hydrangea_pot.glb", -5.22, hydY, -14.2, 2.2, 0.44);
-  addProcPlanter(procBatch, M, 4.35, SH, -19.6, 0.95, true);
-  addProcPlanter(procBatch, M, -5.22, SH, -14.2, 0.82, true);
-
-  const bisScale = 0.76;
-  const bisY = SH + 0.724 * bisScale - 0.008;
-  putMeshy("cafe_bistro_set.glb", -4.62, bisY, -19.4, Math.PI * 0.5, bisScale);
-  putMeshy("cafe_bistro_set.glb", -4.75, bisY, -23.4, Math.PI * 0.5, bisScale);
-  addCafeTableSet(procBatch, M, -4.62, SH, -19.4, Math.PI * 0.5);
-  addCafeTableSet(procBatch, M, -4.75, SH, -23.4, Math.PI * 0.5);
-
-  const oliScale = 0.70;
-  const oliY = SH + 0.949 * oliScale - 0.008;
-  const olives: [number, number, number, number][] = [
-    [5.10, -16.8, 0.6, oliScale], [5.15, -11.4, 1.9, 0.64], [5.10, -5.8, 3.1, 0.68],
-    [-5.18, -15.8, 1.1, 0.66], [-5.18, -7.8, 2.5, 0.64],
-  ];
-  for (const [ox, oz, ory, osc] of olives) {
-    putMeshy("planter_olive.glb", ox, oliY, oz, ory, osc);
-    addProcPlanter(procBatch, M, ox, SH, oz, 1.25, false);
   }
-  procBatch.flushInto(procPropsGroup, "proc_hero");
+  return out;
+}
+
+function printNaniteTelemetry() {
+  if (!naniteDag) return;
+  const s = naniteDag.stats(cam.pos);
+  const pct = ((s.residentTris / Math.max(1, s.virtualTris)) * 100).toFixed(1);
+  console.log(
+    `[Nanite DAG] alt=${cam.pos[1].toFixed(1)}m · cut=${s.activeClusters}/${s.totalClusters} clusters · ` +
+      `resident=${(s.residentTris / 1e6).toFixed(2)}M/${(s.virtualTris / 1e6).toFixed(2)}M tris (${pct}%) · ` +
+      `pages=${s.streamedPages} · preloadedGLBs=${s.preloadedModels} · maxErr=${s.maxPxError.toFixed(2)}px`,
+  );
 }
 
 function buildScene(room: string) {
-  const requested = room.replace(/^walk-/, "").split("-")[0];
+  const [roomBase, posHintRaw] = room.split("@");
+  const requested = roomBase.replace(/^walk-/, "").split("-")[0];
   mood = requested === "day" || requested === "dusk" || requested === "night" ? requested : "golden";
 
   scene = new Scene();
   mats = createStreetMaterials();
 
-  // Unified Clean Tokyo Late-Afternoon Backlit Atmosphere:
-  // Crisp pale blue-grey upper-left sky melting into creamy golden-white backlit haze (zero amber/sepia smog!)
   sun = new DirectionalLight(0xffe5c2, 96000);
   scene.add(sun);
   sky = new SkyAtmosphere({
@@ -693,7 +641,6 @@ function buildScene(room: string) {
   scene.fog = fog;
 
   rainCurtain = new RainCurtain({ drops: 6000 });
-  rainCurtain.visible = false;
   scene.add(rainCurtain);
 
   lightsGroup = new Group();
@@ -701,124 +648,57 @@ function buildScene(room: string) {
   scene.add(lightsGroup);
 
   const staticGroup = new Group();
-  staticGroup.name = "tokyo_static";
+  staticGroup.name = "nanite_static_clusters";
   scene.add(staticGroup);
 
   facadeGroup = new Group();
-  facadeGroup.name = "building_facades";
+  facadeGroup.name = "nanite_facade_clusters";
   scene.add(facadeGroup);
 
-  const batch = new MaterialBatcher();
+  // 1. Boot Out-of-Core Nanite Cluster-DAG (loads only Tier-3 Macro Root pages at cold boot!)
+  naniteDag = new NaniteClusterDAG(
+    "clusters/manifest.json",
+    buildMaterialLookup(mats),
+    staticGroup,
+    facadeGroup,
+    lightsGroup,
+    1080,
+  );
 
-  // =========================================================================
-  // ZONE 1 — Aoyama-Koji Walkable Shopping Street (1.65 m hero corridor)
-  // =========================================================================
-  buildStreetscape(batch, mats);
-  const bRng = makeRng(4207);
-  for (let i = 0; i < BUILDINGS.length; i++) {
-    buildHeroBuilding(batch, staticGroup, lightsGroup, mats, BUILDINGS[i], Math.floor(bRng.next() * 100000));
-  }
-  buildAlleyWalls(batch, lightsGroup, mats);
-  buildUrbanBackdrop(batch, mats);
+  // 2. Dynamic Live Systems: Crossing Bullet Trains + Shuto Expressway Vehicles + Rigged Walking Pedestrians
+  trainSystem = new RailwayTrainSystem(scene, mats);
+  livingCity = new LivingTokyoSystem(scene, mats, sampleExpresswayCurves(), true);
 
-  // =========================================================================
-  // ZONE 2 — Japanese Shitamachi Residential Rooftop Quarter (19 m hero)
-  // =========================================================================
-  buildShitamachiQuarter(staticGroup, mats);
-
-  // =========================================================================
-  // ZONE 3 — Multi-Level Railway Viaduct Junction & Crossing Bullet Trains (46 m hero)
-  // =========================================================================
-  trainSystem = buildRailwayJunction(staticGroup, mats, true);
-
-  // =========================================================================
-  // ZONE 4 — Vast Backlit Tokyo Skyline & Sweeping Curved Shuto Expressway (290 m aerial)
-  // =========================================================================
-  buildShinjukuSkyline(batch, staticGroup, mats);
-  const expresswayCurves = buildSplineExpressway(staticGroup, mats);
-  livingCity = new LivingTokyoSystem(scene, mats, expresswayCurves, true);
-
-  // Separate facade materials into `facadeGroup` so upper-floor windows respond to mood
-  const facadeSet = new Set(mats.facadeMats);
-  const allRoot = new Group();
-  batch.flushInto(allRoot, "arch");
-  for (const child of [...allRoot.children]) {
-    const mat = (child as { material?: unknown }).material;
-    if (mat && facadeSet.has(mat as (typeof mats.facadeMats)[number])) {
-      facadeGroup.add(child);
-    } else {
-      staticGroup.add(child);
+  const startFlyIn = roomBase.includes("-flyin");
+  const initialView: HeroView = startFlyIn ? { ...HERO_VIEWS[3] } : { ...HERO_VIEWS[0] };
+  if (posHintRaw) {
+    const coords = posHintRaw.split(",").map(Number);
+    if (coords.length === 3 && coords.every((n) => Number.isFinite(n))) {
+      initialView.pos = [coords[0], coords[1], coords[2]];
     }
   }
-
-  // Street trees, lamps, signals, bollards, menus, vending, cables & lantern garlands (Zone 1)
-  const propBatch = new MaterialBatcher();
-  const SH = 0.15;
-  addStreetTree(propBatch, mats, -3.55, SH, -31.5, 8.2, 101);
-  addStreetTree(propBatch, mats, -3.55, SH, -15.2, 8.6, 155);
-  addStreetTree(propBatch, mats, -3.55, SH, -5.8, 8.4, 202);
-  addStreetTree(propBatch, mats, -3.55, SH, 19.8, 8.0, 303);
-  addStreetTree(propBatch, mats, 3.55, SH, -20.5, 8.4, 404);
-  addStreetTree(propBatch, mats, 3.55, SH, 16.5, 7.8, 505);
-  addStreetTree(propBatch, mats, 3.55, SH, 32.5, 8.2, 606);
-
-  addFallenLeaves(propBatch, mats, 7741);
-  addCurbWeeds(propBatch, mats, [
-    [-3.18, SH, -17.68], [-3.28, SH, -18.32], [-3.12, SH, -13.45], [-3.32, SH, -12.95],
-    [-2.96, SH - 0.01, -16.8], [-2.96, SH - 0.01, -14.4], [-3.15, SH, -15.95],
-    [3.12, SH, -15.1], [3.15, SH, -10.8],
-  ]);
-
-  for (const z of [-34, -18, -3.6, 12.5, 29]) addPedestrianLamp(propBatch, mats, lightsGroup, -3.22, SH, z, 1);
-  for (const z of [-28, -10.5, 11.2, 26.5]) addPedestrianLamp(propBatch, mats, lightsGroup, 3.22, SH, z, -1);
-  addCrossingSignal(propBatch, mats, -3.15, SH, 2.8, -1, true);
-  addCrossingSignal(propBatch, mats, 3.15, SH, -2.8, 1, false);
-  addBollards(propBatch, mats, [
-    [-3.12, SH, -5.2], [-3.12, SH, -3.6], [-3.12, SH, 4.2], [-3.12, SH, 6.0],
-    [3.12, SH, -5.2], [3.12, SH, -3.6], [3.12, SH, 3.65], [3.12, SH, 9.75],
-  ]);
-  addMenuEasel(propBatch, mats, -4.48, SH, -17.3, 0.45, "m_cafe");
-  addMenuEasel(propBatch, mats, -4.75, SH, -30.2, 0.25, "m_bakery");
-  addMenuEasel(propBatch, mats, 4.75, SH, -12.6, -0.45, "m_ramen");
-  addMenuEasel(propBatch, mats, -4.85, SH, 14.5, 0.4, "m_vinyl");
-  addVendingMachine(propBatch, mats, lightsGroup, -5.68, SH, 27.6, 1);
-  addVendingMachine(propBatch, mats, lightsGroup, 13.0, SH, 8.92, -1);
-  addBicycle(propBatch, mats, 4.9, SH, 21.8, Math.PI * 0.46, 0);
-
-  const wireB = propBatch.get(mats.darkIron);
-  wireB.cable([-6.0, 9.6, -26.8], [6.0, 9.2, -25.8], 0.65, 0.012);
-  wireB.cable([-6.0, 9.9, -26.8], [6.0, 9.5, -25.8], 0.55, 0.01);
-  wireB.cable([-6.0, 10.2, 12.2], [6.0, 9.6, 10.2], 0.72, 0.012);
-  wireB.cable([-6.0, 9.4, 25.8], [6.0, 9.8, 24.4], 0.6, 0.011);
-  propBatch.flushInto(staticGroup, "props");
-
-  addLanternGarland(staticGroup, lightsGroup, mats, [6.2, 4.5, 3.9], [6.2, 4.5, 9.5], 0.48, 7);
-  addLanternGarland(staticGroup, lightsGroup, mats, [11.5, 4.35, 3.9], [11.5, 4.35, 9.5], 0.52, 7);
-  addLanternGarland(staticGroup, lightsGroup, mats, [17.0, 4.35, 3.9], [17.0, 4.35, 9.5], 0.5, 7);
-  addLanternGarland(staticGroup, lightsGroup, mats, [22.5, 4.35, 3.9], [22.5, 4.35, 9.5], 0.48, 7);
-
-  // Scanned Poly Haven CC0 Props + Meshy 7.5 Hero Props
-  const scannedGroup = new Group();
-  scannedGroup.name = "polyhaven_props";
-  meshyPropsGroup = new Group();
-  meshyPropsGroup.name = "meshy_hero_props";
-  procPropsGroup = new Group();
-  procPropsGroup.name = "proc_hero_props";
-  const padBatch = new MaterialBatcher();
-  placeStreetProps(scannedGroup, padBatch, mats);
-  padBatch.flushInto(staticGroup, "pads");
-  scene.add(scannedGroup);
-  scene.add(meshyPropsGroup);
-  scene.add(procPropsGroup);
-  setMeshyMode(!room.includes("-proc"));
-
-  const camera = new PerspectiveCamera(HERO_VIEWS[0].fov, 16 / 9, 0.05, 5000);
+  const camera = new PerspectiveCamera(initialView.fov, 16 / 9, 0.05, 5000);
   camera.name = "camera";
-  setView(HERO_VIEWS[0], camera);
+  setView(initialView, camera);
   scene.add(camera);
 
-  setDenoiser(room.includes("-metalfx"));
-  applyMood(mood, camera, true);
+  setDenoiser(roomBase.includes("-metalfx"));
+  if (startFlyIn) {
+    cam.flyIn = true;
+    cam.flyInT = 0;
+    // Align bullet trains so both cross right over the viaduct junction when the fly-in passes u = 0.34 (5.44 s)
+    trainTimeOffset = -FLYIN_RAIL_CROSS_SEC;
+    if (trainSystem) trainSystem.update(trainTimeOffset);
+    const pose = sampleFlyInPose(0);
+    setView({ name: "FlyIn", pos: pose.pos, target: pose.target, fov: pose.fov, fly: true }, camera);
+    blendMood(pose.mood.from, pose.mood.to, pose.mood.t, camera);
+  } else {
+    applyMood(mood, camera, true);
+  }
+
+  // Stream initial DAG cut for starting camera pose so frame 0 has zero missing foreground clusters
+  naniteDag.flushImmediate(camera);
+  printNaniteTelemetry();
 
   return {
     scene,
@@ -830,22 +710,22 @@ function buildScene(room: string) {
       overrides: {
         native: { energyCompensation: 0.88 },
         post: {
-          bloom: { intensity: 0.26, threshold: 1.65, sizeScale: 4.0 },
-          vignette: 0.08,
-          chromaticAberration: 0.025,
-          filmGrain: 0.02,
+          bloom: { intensity: 0.14, threshold: 2.35, sizeScale: 3.4 },
+          vignette: 0.06,
+          chromaticAberration: 0.015,
+          filmGrain: 0.018,
           localExposure: {
-            highlightContrast: 0.80,
-            shadowContrast: 0.78,
-            detailStrength: 1.06,
-            blurredLuminanceBlend: 0.55,
+            highlightContrast: 0.92,
+            shadowContrast: 0.92,
+            detailStrength: 0.98,
+            blurredLuminanceBlend: 0.32,
           },
           colorGrading: {
-            whiteTemp: 6350,
-            saturation: 1.02,
-            contrast: 1.06,
-            shadowsGain: 1.03,
-            highlightsGain: 0.95,
+            whiteTemp: 6050,
+            saturation: 0.88,
+            contrast: 0.97,
+            shadowsGain: 1.06,
+            highlightsGain: 0.89,
           },
         },
       },
@@ -890,17 +770,53 @@ export default defineGame<Record<string, never>>({
     T: "cycleMood",
     R: "toggleRain",
     V: "nextView",
+    C: "toggleFlyIn",
     G: "toggleTour",
     F: "toggleFly",
+    N: "logNaniteStats",
     M: "toggleDenoiser",
-    B: "toggleMeshy",
   },
   on: {
     set_camera: (w, payload: unknown) => {
-      const pl = payload as { pos: V3; target: V3; fov?: number } | undefined;
+      const pl = payload as { pos: V3; target: V3; fov?: number; flushNanite?: boolean } | undefined;
       if (!pl?.pos || !pl?.target) return;
       cam.tour = false;
+      cam.flyIn = false;
       setView({ name: "Custom", pos: pl.pos, target: pl.target, fov: pl.fov ?? w.camera.fov, fly: true }, w.camera);
+      updateLightIntensities(activePreset, mood === "day" && !blendActive ? 0 : 1, cam.pos);
+      if (pl.flushNanite && naniteDag) naniteDag.flushImmediate(w.camera);
+    },
+    set_flyin: (w, payload: unknown) => {
+      const pl = payload as { u?: number; dt?: number; flush?: boolean } | undefined;
+      if (typeof pl?.u !== "number") return;
+      cam.tour = false;
+      cam.flyIn = false;
+      const pose = sampleFlyInPose(pl.u);
+      setView({ name: "FlyIn", pos: pose.pos, target: pose.target, fov: pose.fov, fly: true }, w.camera);
+      blendMood(pose.mood.from, pose.mood.to, pose.mood.t, w.camera);
+      if (naniteDag) {
+        if (pl.flush) naniteDag.flushImmediate(w.camera);
+        else naniteDag.update(w.camera, pl.dt ?? 1 / 24);
+      }
+    },
+    advance_flyin_sim: (w, payload: unknown) => {
+      // Fast-forwards `steps` simulation ticks (camera, mood, Nanite DAG streaming, trains & walkers) without GPU ray passes;
+      // used by `--smoke` to test the exact 384-tick progressive streaming state at key moments along the flight.
+      const pl = payload as { steps?: number; dt?: number } | undefined;
+      const steps = Math.max(0, Math.round(pl?.steps ?? 0));
+      const stepDt = pl?.dt ?? 1 / 24;
+      for (let s = 0; s < steps; s++) {
+        simElapsedSec += stepDt;
+        cam.flyInT += stepDt;
+        const u = Math.min(1, cam.flyInT / FLYIN_DURATION);
+        const pose = sampleFlyInPose(u);
+        setView({ name: "FlyIn", pos: pose.pos, target: pose.target, fov: pose.fov, fly: true }, w.camera);
+        blendMood(pose.mood.from, pose.mood.to, pose.mood.t, w.camera);
+        if (naniteDag) naniteDag.update(w.camera, stepDt);
+        if (trainSystem) trainSystem.update(simElapsedSec + trainTimeOffset);
+        if (livingCity) livingCity.update(stepDt, curNightFactor > 0.35);
+      }
+      printNaniteTelemetry();
     },
     set_mood_blend: (w, payload: unknown) => {
       const pl = payload as { from?: Mood; to?: Mood; t?: number } | undefined;
@@ -912,38 +828,63 @@ export default defineGame<Record<string, never>>({
       const pl = payload as { offset?: number } | undefined;
       if (typeof pl?.offset === "number") trainTimeOffset = pl.offset;
     },
-    toggleMeshy: () => setMeshyMode(!useMeshy),
-    golden: (w) => { rainOverride = null; applyMood("golden", w.camera); },
-    day: (w) => { rainOverride = null; applyMood("day", w.camera); },
-    dusk: (w) => { rainOverride = null; applyMood("dusk", w.camera); },
-    night: (w) => { rainOverride = null; applyMood("night", w.camera); },
+    logNaniteStats: () => printNaniteTelemetry(),
+    golden: (w) => { cam.flyIn = false; rainOverride = null; applyMood("golden", w.camera); },
+    day: (w) => { cam.flyIn = false; rainOverride = null; applyMood("day", w.camera); },
+    dusk: (w) => { cam.flyIn = false; rainOverride = null; applyMood("dusk", w.camera); },
+    night: (w) => { cam.flyIn = false; rainOverride = null; applyMood("night", w.camera); },
     cycleMood: (w) => {
+      cam.flyIn = false;
       rainOverride = null;
       const order: Mood[] = ["golden", "day", "dusk", "night"];
       applyMood(order[(order.indexOf(mood) + 1) % order.length], w.camera);
     },
     toggleRain: () => {
-      const targetNow = rainOverride === null ? MOODS[mood].rainTarget > 0.1 : rainOverride;
+      const targetNow = rainOverride === null ? activePreset.rainTarget > 0.1 : rainOverride;
       rainOverride = !targetNow;
       console.log(`WalkRT · rain=${rainOverride ? "ON" : "OFF"}`);
     },
     nextView: (w) => {
       cam.tour = false;
+      cam.flyIn = false;
       cam.viewIdx = (cam.viewIdx + 1) % HERO_VIEWS.length;
       const v = HERO_VIEWS[cam.viewIdx];
       setView(v, w.camera);
+      updateLightIntensities(activePreset, mood === "day" && !blendActive ? 0 : 1, cam.pos);
+      if (naniteDag) naniteDag.flushImmediate(w.camera);
       console.log(`WalkRT · View ${cam.viewIdx + 1}/${HERO_VIEWS.length}: ${v.name}`);
+      printNaniteTelemetry();
+    },
+    toggleFlyIn: (w) => {
+      cam.flyIn = !cam.flyIn;
+      cam.tour = false;
+      if (cam.flyIn) {
+        cam.flyInT = 0;
+        trainTimeOffset = -simElapsedSec - FLYIN_RAIL_CROSS_SEC;
+        if (trainSystem) trainSystem.update(simElapsedSec + trainTimeOffset);
+        const pose = sampleFlyInPose(0);
+        setView({ name: "FlyIn", pos: pose.pos, target: pose.target, fov: pose.fov, fly: true }, w.camera);
+        blendMood(pose.mood.from, pose.mood.to, pose.mood.t, w.camera);
+        if (naniteDag) naniteDag.flushImmediate(w.camera);
+        console.log("WalkRT · Unbroken 300m → 1.66m Continuous Fly-In Tour STARTED (Nanite DAG streaming active)");
+        printNaniteTelemetry();
+      } else {
+        cam.fly = false;
+        console.log("WalkRT · Continuous Fly-In Tour STOPPED (Walking mode)");
+      }
     },
     toggleTour: () => {
       cam.tour = !cam.tour;
+      cam.flyIn = false;
       cam.fly = false;
       cam.tourT = 0;
-      console.log(`WalkRT · Guided Stroll ${cam.tour ? "ON" : "OFF"}`);
+      console.log(`WalkRT · Street Guided Stroll ${cam.tour ? "ON" : "OFF"}`);
     },
     toggleFly: () => {
       cam.fly = !cam.fly;
       cam.tour = false;
-      console.log(`WalkRT · Camera mode=${cam.fly ? "Free-Fly" : "Walking (1.65 m eye)"}`);
+      cam.flyIn = false;
+      console.log(`WalkRT · Camera mode=${cam.fly ? "Free-Fly" : "Walking (1.66 m eye)"}`);
     },
     toggleDenoiser: () => setDenoiser(!metalfx),
   },
@@ -954,45 +895,39 @@ export default defineGame<Record<string, never>>({
   frame(f: FrameContext<Record<string, never>>) {
     const dt = f.dt;
     if (dt <= 0) return;
+    simElapsedSec += dt;
 
-    // 1. Weather ramp
-    const preset = activePreset;
-    if (!blendActive) {
-      const targetWet = rainOverride === null ? preset.wetTarget : rainOverride ? 1.0 : 0.0;
-      const targetRain = rainOverride === null ? preset.rainTarget : rainOverride ? 0.65 : 0.0;
-      const rate = Math.min(1, dt * 0.7);
-      curWet += (targetWet - curWet) * rate;
-      curRain += (targetRain - curRain) * rate;
-      scene.wetness = curWet;
-      scene.rain = curRain;
-      rainCurtain.visible = curRain > 0.002;
-    }
-
-    // 2. Live animated bullet trains (Zone 3) + Shuto Expressway traffic & street commuters (Zones 1 & 4)
-    if (trainSystem) {
-      trainSystem.update(f.time + trainTimeOffset);
-    }
-    if (livingCity) {
-      livingCity.update(dt, curNightFactor > 0.35);
-    }
-
-    // 3. Subtle lantern shimmer at dusk/night
-    if (curNightFactor > 0.25 && f.time > 0.001) {
-      const pulse = 1 + 0.03 * Math.sin(f.time * 2.4) + 0.015 * Math.sin(f.time * 7.1);
-      mats.atlasLanternWarm.emissiveIntensity = preset.signNits * 1.05 * pulse;
-    }
-
-    // 4. Camera controls (Guided Stroll / Walking / Free-Fly)
+    // 1. Unbroken 300m -> 1.66m Continuous Fly-In Camera & Synchronized Atmosphere
     let bobY = 0;
-    if (cam.tour) {
+    if (cam.flyIn) {
+      cam.flyInT += dt;
+      const u = Math.min(1, cam.flyInT / FLYIN_DURATION);
+      const pose = sampleFlyInPose(u);
+      setView({ name: "FlyIn", pos: pose.pos, target: pose.target, fov: pose.fov, fly: true }, f.camera);
+      blendMood(pose.mood.from, pose.mood.to, pose.mood.t, f.camera);
+      if (simElapsedSec - lastNaniteLogSec >= 2.0) {
+        lastNaniteLogSec = simElapsedSec;
+        printNaniteTelemetry();
+      }
+      if (cam.flyInT >= FLYIN_DURATION) {
+        // Seamlessly hand over control at 1.66 m street level into interactive walking!
+        cam.flyIn = false;
+        cam.fly = false;
+        blendActive = false;
+        mood = "night";
+        console.log("WalkRT · Arrived at Aoyama-Koji 1.66 m eye level — interactive walking active!");
+        printNaniteTelemetry();
+      }
+    } else if (cam.tour) {
       cam.tourT += dt;
       const st = sampleStroll(cam.tourT);
       const gh = groundHeightAt(st.x, st.z);
-      cam.eyeY += (gh + 1.65 - cam.eyeY) * Math.min(1, dt * 8);
+      cam.eyeY += (gh + 1.66 - cam.eyeY) * Math.min(1, dt * 8);
       cam.pos = [st.x, cam.eyeY, st.z];
       cam.yaw = st.yaw;
       cam.pitch = st.pitch;
-      bobY = Math.sin(cam.tourT * 6.2) * 0.018;
+      bobY = Math.sin(cam.tourT * 6.2) * 0.015;
+      aimCamera(f.camera, bobY);
     } else {
       const inp = f.input;
       cam.yaw += inp.look.dx;
@@ -1001,14 +936,14 @@ export default defineGame<Record<string, never>>({
       const mv = inp.move;
       const moving = Math.hypot(mv.x, mv.y) > 0.01;
       if (cam.fly) {
-        if (inp.wheel) cam.flySpeed = Math.max(2, Math.min(120, cam.flySpeed * Math.pow(1.3, inp.wheel)));
+        if (inp.wheel) cam.flySpeed = Math.max(2, Math.min(160, cam.flySpeed * Math.pow(1.3, inp.wheel)));
         const speed = cam.flySpeed * (inp.down("Shift") ? 4 : 1) * dt;
         const fx = Math.cos(cam.yaw) * Math.cos(cam.pitch);
         const fy = Math.sin(cam.pitch);
         const fz = Math.sin(cam.yaw) * Math.cos(cam.pitch);
         const rx = -Math.sin(cam.yaw);
         const rz = Math.cos(cam.yaw);
-        const up = (inp.down("Space") || inp.down("E") ? 1 : 0) - (inp.down("C") || inp.down("Q") ? 1 : 0);
+        const up = (inp.down("Space") || inp.down("E") ? 1 : 0) - (inp.down("Q") || inp.down("ControlLeft") ? 1 : 0);
         cam.pos = [
           cam.pos[0] + (fx * mv.y + rx * mv.x) * speed,
           Math.max(0.5, cam.pos[1] + (fy * mv.y + up) * speed),
@@ -1026,7 +961,7 @@ export default defineGame<Record<string, never>>({
         const nz = cam.pos[2] + (fz * mv.y + rz * mv.x) * speed;
         const [cx, cz] = clampWalkPos(nx, nz);
         const stepDist = Math.hypot(cx - cam.pos[0], cz - cam.pos[2]);
-        const targetEye = groundHeightAt(cx, cz) + 1.65;
+        const targetEye = groundHeightAt(cx, cz) + 1.66;
         cam.eyeY += (targetEye - cam.eyeY) * Math.min(1, dt * 10);
         cam.pos = [cx, cam.eyeY, cz];
 
@@ -1036,10 +971,41 @@ export default defineGame<Record<string, never>>({
         } else {
           cam.bobAmp *= Math.max(0, 1 - dt * 10);
         }
-        bobY = Math.sin(cam.stridePhase * 2) * (jog ? 0.032 : 0.02) * cam.bobAmp;
+        bobY = Math.sin(cam.stridePhase * 2) * (jog ? 0.028 : 0.016) * cam.bobAmp;
       }
+      aimCamera(f.camera, bobY);
     }
 
-    aimCamera(f.camera, bobY);
+    // 2. Weather ramp (when not driven externally by blendMood)
+    const preset = activePreset;
+    if (!blendActive) {
+      const targetWet = rainOverride === null ? preset.wetTarget : rainOverride ? 0.95 : 0.0;
+      const targetRain = rainOverride === null ? preset.rainTarget : rainOverride ? 0.45 : 0.0;
+      const rate = Math.min(1, dt * 0.7);
+      curWet += (targetWet - curWet) * rate;
+      curRain += (targetRain - curRain) * rate;
+      scene.wetness = curWet;
+      scene.rain = curRain;
+    }
+
+    // 3. Evaluate Nanite Cluster-DAG screen-space error cut & stream out-of-core pages
+    if (naniteDag) {
+      naniteDag.update(f.camera, dt);
+    }
+    updateLightIntensities(preset, mood === "day" && !blendActive ? 0 : 1, cam.pos);
+
+    // 4. Live animated bullet trains + Shuto Expressway traffic + rigged walking pedestrians
+    if (trainSystem) {
+      trainSystem.update(simElapsedSec + trainTimeOffset);
+    }
+    if (livingCity) {
+      livingCity.update(dt, curNightFactor > 0.35);
+    }
+
+    // 5. Subtle lantern shimmer at dusk/night
+    if (curNightFactor > 0.25 && f.time > 0.001) {
+      const pulse = 1 + 0.02 * Math.sin(f.time * 2.1) + 0.01 * Math.sin(f.time * 6.3);
+      mats.atlasLanternWarm.emissiveIntensity = preset.signNits * 0.94 * pulse;
+    }
   },
 });

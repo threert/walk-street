@@ -1,8 +1,8 @@
 // Living Tokyo Open-World Systems (`living.ts`):
 //   1. Sweeping 3-Branch Multi-Level Curved Shuto Expressway Interchange (`sampleCatmullRom` matching `rewind_f01.jpg`)
-//   2. Hero Street Real Meshy 7.5 PBR Japanese Sedans (`meshy/jp_sedan.glb`) — ZERO boxy cars!
+//   2. Hero Street Real Meshy PBR Japanese Sedans (`meshy/jp_sedan.glb`) — ZERO boxy cars!
 //   3. Express Traffic along ALL 3 curved Shuto Expressway decks (sculpted multi-material sedans/SUVs/taxis + glowing lights!)
-//   4. Hero Street Real Quaternius Rigged Commuters (`assets/quaternius/ual/UAL1_Standard.glb`, `Walk_Loop` / `Walk_Formal_Loop`) — ZERO boxy pedestrians!
+//   4. Hero Street Rigged & Motion-Captured Clothed Tokyo Pedestrians (`meshy/jp_ped_*_walk.glb`) — stride-locked skeletal walk cycles!
 
 import {
   Color,
@@ -92,12 +92,8 @@ function buildSplineLut(curve: SplinePoint[], count = 256): SplineLut {
   return { len, count, data };
 }
 
-/**
- * Sweeps the dramatic 3-branch curved multi-level Shuto Expressway JCT interchange across View 1's midground!
- * Returns all 3 sampled splines so live expressway vehicles flow across every sweeping curve & ramp!
- */
-export function buildSplineExpressway(parent: Object3D, M: StreetMaterials): SplinePoint[][] {
-  // 1. Main sweeping 6-lane curved expressway (bottom-left -> center -> right across View 1!)
+/** Returns the 3 sampled Shuto Expressway splines (used both by viaduct geometry baking and live vehicle traffic). */
+export function sampleExpresswayCurves(): SplinePoint[][] {
   const mainPts: V3[] = [
     [ 540, 16.5, -160],
     [ 445, 16.5,   20],
@@ -107,9 +103,6 @@ export function buildSplineExpressway(parent: Object3D, M: StreetMaterials): Spl
     [ -60, 16.5,  535],
     [-340, 16.5,  680],
   ];
-  const mainCurve = sampleCatmullRom(mainPts, 84);
-
-  // 2. Dramatic curving Y-bifurcation ramp sweeping out toward upper-center-left & skyline (`rewind_f01.jpg` centerpiece!)
   const rampAPts: V3[] = [
     [ 315, 16.6,  215],
     [ 345, 17.8,  285],
@@ -118,9 +111,6 @@ export function buildSplineExpressway(parent: Object3D, M: StreetMaterials): Spl
     [ 680, 18.0,  445],
     [ 860, 17.5,  420],
   ];
-  const rampACurve = sampleCatmullRom(rampAPts, 56);
-
-  // 3. Lower weaving collector ramp passing underneath the upper bifurcation to form a multi-level Tokyo JCT!
   const rampBPts: V3[] = [
     [ 165, 13.8,  385],
     [ 255, 14.0,  330],
@@ -128,7 +118,19 @@ export function buildSplineExpressway(parent: Object3D, M: StreetMaterials): Spl
     [ 475, 14.6,  258],
     [ 650, 15.0,  218],
   ];
-  const rampBCurve = sampleCatmullRom(rampBPts, 48);
+  return [
+    sampleCatmullRom(mainPts, 84),
+    sampleCatmullRom(rampAPts, 56),
+    sampleCatmullRom(rampBPts, 48),
+  ];
+}
+
+/**
+ * Sweeps the dramatic 3-branch curved multi-level Shuto Expressway JCT interchange across View 1's midground!
+ * Returns all 3 sampled splines so live expressway vehicles flow across every sweeping curve & ramp!
+ */
+export function buildSplineExpressway(parent: Object3D, M: StreetMaterials): SplinePoint[][] {
+  const [mainCurve, rampACurve, rampBCurve] = sampleExpresswayCurves();
 
   const batch = new MaterialBatcher();
   const deck = batch.get(M.tokyoAvenueMat);
@@ -275,15 +277,12 @@ interface HeroStreetCar {
 
 interface HeroPedestrian {
   model: GLTFModel;
-  axis: "z" | "x";
-  fixedCoord: number;
+  lut: SplineLut;
   s0: number;
-  minS: number;
-  maxS: number;
   dir: 1 | -1;
   speed: number;
+  strideLen: number;
   phase: number;
-  baseY: number;
 }
 
 export class LivingTokyoSystem {
@@ -408,33 +407,104 @@ export class LivingTokyoSystem {
         });
       }
 
-      // 6 Photoreal Clothed Japanese Tokyo Commuters (`meshy/jp_commuter_m.glb` & `meshy/jp_commuter_f.glb` — ZERO orange mannequins!)
-      const pedSpecs: { file: string; scale: number; axis: "z" | "x"; fixed: number; s0: number; min: number; max: number; dir: 1 | -1; speed: number; groundY: number }[] = [
-        { file: "meshy/jp_commuter_f.glb", scale: 0.862, axis: "z", fixed: -4.15, s0: -10.2, min: -26, max: 24, dir:  1, speed: 1.24, groundY: 0.15 },
-        { file: "meshy/jp_commuter_m.glb", scale: 0.915, axis: "z", fixed:  4.20, s0:  -6.5, min: -26, max: 24, dir: -1, speed: 1.28, groundY: 0.15 },
-        { file: "meshy/jp_commuter_m.glb", scale: 0.915, axis: "z", fixed: -4.40, s0:   8.2, min: -26, max: 24, dir: -1, speed: 1.32, groundY: 0.15 },
-        { file: "meshy/jp_commuter_f.glb", scale: 0.862, axis: "z", fixed:  4.35, s0:  14.5, min: -26, max: 24, dir:  1, speed: 1.20, groundY: 0.15 },
-        { file: "meshy/jp_commuter_m.glb", scale: 0.915, axis: "x", fixed:  -0.4, s0:  -2.2, min: -4.2, max: 4.2, dir:  1, speed: 1.26, groundY: 0.04 },
-        { file: "meshy/jp_commuter_f.glb", scale: 0.862, axis: "x", fixed:   1.2, s0:   2.4, min: -4.2, max: 4.2, dir: -1, speed: 1.22, groundY: 0.04 },
+      // 7 Rigged & Motion-Captured Clothed Tokyo Pedestrians (`meshy/jp_ped_*_walk.glb`)
+      // Walking along smooth closed Catmull-Rom sidewalk & crosswalk loops with stride-locked skeletal animation!
+      const loopA = buildSplineLut(
+        sampleCatmullRom(
+          [
+            [-4.25, 0.15, -28.5],
+            [-4.20, 0.15, -18.5],
+            [-4.32, 0.15, -9.5],
+            [-3.75, 0.12, -2.4],
+            [-1.20, 0.04, -1.3],
+            [ 1.60, 0.04, -1.2],
+            [ 3.85, 0.14, -2.2],
+            [ 4.28, 0.15, -10.5],
+            [ 4.22, 0.15, -20.5],
+            [ 3.80, 0.14, -28.8],
+            [ 0.00, 0.04, -30.2],
+            [-3.80, 0.14, -29.8],
+            [-4.25, 0.15, -28.5],
+          ],
+          320,
+        ),
+        320,
+      );
+      const loopB = buildSplineLut(
+        sampleCatmullRom(
+          [
+            [ 4.32, 0.15, -16.0],
+            [ 4.28, 0.15,  -6.5],
+            [ 4.45, 0.15,   2.8],
+            [ 7.20, 0.15,   5.7],
+            [13.80, 0.15,   6.0],
+            [15.40, 0.15,   7.1],
+            [12.50, 0.15,   7.8],
+            [ 6.80, 0.15,   7.6],
+            [ 4.35, 0.15,  11.2],
+            [ 4.30, 0.15,  21.5],
+            [ 1.20, 0.04,  24.2],
+            [-3.95, 0.14,  23.6],
+            [-4.38, 0.15,  13.5],
+            [-4.30, 0.15,   2.5],
+            [-2.10, 0.04,   1.4],
+            [ 2.10, 0.04,   1.3],
+            [ 4.25, 0.15,  -3.5],
+            [ 4.32, 0.15, -16.0],
+          ],
+          384,
+        ),
+        384,
+      );
+      const loopC = buildSplineLut(
+        sampleCatmullRom(
+          [
+            [-4.42, 0.15, -23.0],
+            [-4.35, 0.15, -11.0],
+            [-4.40, 0.15,   2.0],
+            [-4.36, 0.15,  15.5],
+            [-3.80, 0.14,  25.0],
+            [ 0.20, 0.04,  26.2],
+            [ 4.10, 0.14,  24.8],
+            [ 4.38, 0.15,  14.0],
+            [ 4.32, 0.15,   0.5],
+            [ 4.26, 0.15, -12.5],
+            [ 4.20, 0.15, -23.5],
+            [ 0.40, 0.04, -25.6],
+            [-3.90, 0.14, -24.8],
+            [-4.42, 0.15, -23.0],
+          ],
+          360,
+        ),
+        360,
+      );
+
+      const WALK_CLIP = "Armature|walking_man|baselayer";
+      const pedSpecs: { file: string; scale: number; lut: SplineLut; u0: number; dir: 1 | -1; speed: number; stride: number }[] = [
+        { file: "meshy/jp_ped_trench_f_walk.glb", scale: 1.0,  lut: loopA, u0: 0.04, dir:  1, speed: 1.18, stride: 1.26 },
+        { file: "meshy/jp_ped_coat_m_walk.glb",   scale: 1.0,  lut: loopA, u0: 0.28, dir:  1, speed: 1.26, stride: 1.36 },
+        { file: "meshy/jp_ped_jacket_m_walk.glb", scale: 0.99, lut: loopB, u0: 0.03, dir:  1, speed: 1.24, stride: 1.34 },
+        { file: "meshy/jp_ped_trench_f_walk.glb", scale: 0.98, lut: loopB, u0: 0.52, dir: -1, speed: 1.14, stride: 1.24 },
+        { file: "meshy/jp_ped_coat_m_walk.glb",   scale: 1.02, lut: loopC, u0: 0.06, dir:  1, speed: 1.26, stride: 1.38 },
+        { file: "meshy/jp_ped_jacket_m_walk.glb", scale: 1.01, lut: loopC, u0: 0.48, dir: -1, speed: 1.22, stride: 1.33 },
+        { file: "meshy/jp_ped_trench_f_walk.glb", scale: 1.01, lut: loopA, u0: 0.78, dir:  1, speed: 1.16, stride: 1.25 },
       ];
       for (let i = 0; i < pedSpecs.length; i++) {
         const sp = pedSpecs[i];
-        const m = new GLTFModel(sp.file);
+        const phase = i * 0.37;
+        const m = new GLTFModel(sp.file, { animation: { clip: WALK_CLIP, time: phase, loop: true } });
         m.name = `hero_tokyo_commuter_${i}`;
         m.movable = true;
-        m.scale.set(sp.scale, sp.scale, sp.scale);
+        if (sp.scale !== 1) m.scale.set(sp.scale, sp.scale, sp.scale);
         group.add(m);
         this.heroPeds.push({
           model: m,
-          axis: sp.axis,
-          fixedCoord: sp.fixed,
-          s0: sp.s0,
-          minS: sp.min,
-          maxS: sp.max,
+          lut: sp.lut,
+          s0: sp.u0 * sp.lut.len,
           dir: sp.dir,
           speed: sp.speed,
-          phase: i * 1.15,
-          baseY: sp.groundY + 0.952 * sp.scale - 0.012,
+          strideLen: sp.stride,
+          phase,
         });
       }
     }
@@ -448,8 +518,8 @@ export class LivingTokyoSystem {
 
   seekTo(t: number, nightMode: boolean) {
     this.time = t;
-    this.headMat.emissiveIntensity = nightMode ? 1100 : 520;
-    this.tailMat.emissiveIntensity = nightMode ? 850 : 380;
+    this.headMat.emissiveIntensity = nightMode ? 520 : 380;
+    this.tailMat.emissiveIntensity = nightMode ? 360 : 260;
 
     // 1. Update Shuto Expressway spline vehicles
     const baseArr = this.carMeshes[0].instanceMatrix.array as Float32Array;
@@ -495,22 +565,31 @@ export class LivingTokyoSystem {
       car.model.rotation.y = car.dir > 0 ? -Math.PI * 0.5 : Math.PI * 0.5;
     }
 
-    // 3. Update Hero Street Clothed Japanese Commuters (subtle natural walking bob in live mode)
+    // 3. Update Rigged Tokyo Pedestrians along smooth closed Catmull-Rom sidewalk circuits (stride-locked walk cycle!)
+    const WALK_CLIP = "Armature|walking_man|baselayer";
+    const CLIP_DUR = 1.0667;
     for (const p of this.heroPeds) {
-      const span = p.maxS - p.minS;
-      const period = span * 2;
-      let u = (p.s0 - p.minS + p.dir * p.speed * t) % period;
-      if (u < 0) u += period;
-      const s = u <= span ? p.minS + u : p.maxS - (u - span);
-      const curDir = u <= span ? 1 : -1;
-      const bob = t > 0 ? Math.abs(Math.sin(t * p.speed * 4.2 + p.phase)) * 0.025 : 0;
-      if (p.axis === "z") {
-        p.model.position.set(p.fixedCoord, p.baseY + bob, s);
-        p.model.rotation.y = curDir > 0 ? 0 : Math.PI;
-      } else {
-        p.model.position.set(s, p.baseY + bob, p.fixedCoord);
-        p.model.rotation.y = curDir > 0 ? Math.PI * 0.5 : -Math.PI * 0.5;
-      }
+      const lut = p.lut;
+      const dist = p.speed * t;
+      let rel = (p.s0 + p.dir * dist) % lut.len;
+      if (rel < 0) rel += lut.len;
+      const fIdx = (rel / lut.len) * (lut.count - 1);
+      const i0 = Math.min(lut.count - 1, fIdx | 0);
+      const i1 = Math.min(lut.count - 1, i0 + 1);
+      const frac = fIdx - i0;
+      const o0 = i0 * 7, o1 = i1 * 7;
+      const x = lut.data[o0 + 0] + (lut.data[o1 + 0] - lut.data[o0 + 0]) * frac;
+      const y = lut.data[o0 + 1] + (lut.data[o1 + 1] - lut.data[o0 + 1]) * frac;
+      const z = lut.data[o0 + 2] + (lut.data[o1 + 2] - lut.data[o0 + 2]) * frac;
+      const sinY = (lut.data[o0 + 5] + (lut.data[o1 + 5] - lut.data[o0 + 5]) * frac) * p.dir;
+      const cosY = (lut.data[o0 + 6] + (lut.data[o1 + 6] - lut.data[o0 + 6]) * frac) * p.dir;
+      p.model.position.set(x, y, z);
+      p.model.rotation.y = Math.atan2(sinY, cosY);
+      p.model.animation = {
+        clip: WALK_CLIP,
+        time: p.phase + (dist / p.strideLen) * CLIP_DUR,
+        loop: true,
+      };
     }
   }
 }
