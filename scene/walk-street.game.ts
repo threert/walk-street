@@ -291,7 +291,7 @@ let activePreset: MoodPreset = MOODS.golden;
 let blendActive = false;
 let curNightFactor = 0;
 let trainTimeOffset = 0;
-let metalfx = true;
+let metalfx = false;
 let rainOverride: boolean | null = null;
 let curWet = 0.08;
 let curRain = 0.0;
@@ -351,9 +351,13 @@ function setMeshyMode(on: boolean) {
   procPropsGroup.position.y = on ? -500 : 0;
 }
 
-function setDenoiser(on: boolean) {
-  metalfx = on;
-  rendering.set({ reconstruction: on ? ["metalfx-denoised", "dlss-rr", "builtin"] : "builtin" });
+function setDenoiser(upscaled: boolean) {
+  metalfx = upscaled;
+  rendering.set(
+    upscaled
+      ? { quality: "quality", reconstruction: ["metalfx-denoised", "dlss-rr", "builtin"] }
+      : { quality: "native", reconstruction: "builtin" },
+  );
 }
 
 function lerp(a: number, b: number, t: number): number {
@@ -813,7 +817,7 @@ function buildScene(room: string) {
   setView(HERO_VIEWS[0], camera);
   scene.add(camera);
 
-  setDenoiser(!room.includes("-builtin"));
+  setDenoiser(room.includes("-metalfx"));
   applyMood(mood, camera, true);
 
   return {
@@ -821,8 +825,8 @@ function buildScene(room: string) {
     camera,
     options: {
       name: `walk-street-${mood}`,
-      width: 1280,
-      height: 720,
+      width: 1920,
+      height: 1080,
       overrides: {
         native: { energyCompensation: 0.88 },
         post: {

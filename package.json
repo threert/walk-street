@@ -7,6 +7,7 @@
   "scripts": {
     "bundle": "node tools/bundle.ts",
     "shot": "node tools/shot.ts",
+    "reel": "node tools/record-reel.ts",
     "demo": "./tools/demo.sh golden"
   }
 }

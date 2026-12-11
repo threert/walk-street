@@ -2,10 +2,9 @@
 // with smooth, continuous lighting transitions across all 4 unified city zones.
 //
 // Usage:
-//   node tools/record-reel.ts --smoke   # Fast 12-frame lighting & framing check across all 4 acts
-//   node tools/record-reel.ts           # Real-time 540-frame (18 s @ 30 fps) 1280x720 MetalFX/DLSS-RR reel
-//   node tools/record-reel.ts --ultra   # Ultimate cinema 288-frame (12 s @ 24 fps) 1920x1080 native 1.0x
-//                                       # multi-sample converged path-traced reel (zero noise, zero flicker)
+//   node tools/record-reel.ts           # Default: 1920x1080 @ 24 fps, native 1.0x converged path tracing (288 frames, 12 s)
+//   node tools/record-reel.ts --fast    # Fast 1-spp live preview: 1280x720 @ 30 fps (540 frames, 18 s, MetalFX/DLSS-RR)
+//   node tools/record-reel.ts --smoke   # Quick 12-frame lighting & framing check across all 4 acts
 
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
@@ -19,8 +18,8 @@ interface ActSpec {
   id: string;
   label: string;
   frames: number;
-  ultraFrames: number;
-  ultraSamples: number;
+  samples: number;
+  fastFrames: number;
   warmup: number;
   fov: number;
   pos0: V3;
@@ -36,7 +35,8 @@ const root = resolve(import.meta.dirname, "..");
 const argv = process.argv.slice(2);
 const flags = new Set(argv);
 const smokeMode = flags.has("--smoke");
-const ultraMode = flags.has("--ultra");
+const fastMode = flags.has("--fast");
+const convergedMode = !fastMode && !smokeMode;
 
 function flagValue(name: string): string | undefined {
   const idx = argv.indexOf(name);
@@ -66,9 +66,9 @@ const ACTS: ActSpec[] = [
   {
     id: "act1_aerial",
     label: "300m Aerial Skyline · Day → Golden Afternoon",
-    frames: 120,
-    ultraFrames: 72,
-    ultraSamples: 16,
+    frames: 72,
+    samples: 16,
+    fastFrames: 120,
     warmup: 16,
     fov: 31,
     pos0: [-206, 282, -225],
@@ -80,9 +80,9 @@ const ACTS: ActSpec[] = [
   {
     id: "act2_rooftops",
     label: "18m Shitamachi Rooftops · Golden Afternoon → Late Sunset",
-    frames: 120,
-    ultraFrames: 72,
-    ultraSamples: 16,
+    frames: 72,
+    samples: 16,
+    fastFrames: 120,
     warmup: 16,
     fov: 34,
     pos0: [71.5, 19.3, 10.4],
@@ -95,9 +95,9 @@ const ACTS: ActSpec[] = [
   {
     id: "act3_railway",
     label: "45m Railway Viaduct · Late Sunset → Blue-Hour Dusk",
-    frames: 135,
-    ultraFrames: 72,
-    ultraSamples: 16,
+    frames: 72,
+    samples: 16,
+    fastFrames: 135,
     warmup: 16,
     fov: 34,
     pos0: [92.0, 58.0, 6.0],
@@ -113,9 +113,9 @@ const ACTS: ActSpec[] = [
   {
     id: "act4_street",
     label: "1m Aoyama-Koji Street · Blue-Hour Dusk → Rainy Neon Night",
-    frames: 165,
-    ultraFrames: 72,
-    ultraSamples: 20,
+    frames: 72,
+    samples: 20,
+    fastFrames: 165,
     warmup: 18,
     fov: 48,
     pos0: [0.15, 1.65, -24.8],
@@ -126,20 +126,20 @@ const ACTS: ActSpec[] = [
   },
 ];
 
-const FPS = ultraMode ? 24 : 30;
+const FPS = fastMode ? 30 : 24;
 const DT = 1 / FPS;
-const WIDTH = ultraMode ? 1920 : 1280;
-const HEIGHT = ultraMode ? 1080 : 720;
-const SCALE = ultraMode ? 1.0 : 0.75;
+const WIDTH = fastMode ? 1280 : 1920;
+const HEIGHT = fastMode ? 720 : 1080;
+const SCALE = fastMode ? 0.75 : 1.0;
 const RECON =
   flagValue("--reconstruction") ??
-  (ultraMode ? "builtin" : process.platform === "win32" ? "dlss-rr" : "metalfx-denoised");
+  (fastMode ? (process.platform === "win32" ? "dlss-rr" : "metalfx-denoised") : "builtin");
 
 const totalTargetFrames = smokeMode
   ? ACTS.length * 3
-  : ACTS.reduce((acc, a) => acc + (ultraMode ? a.ultraFrames : a.frames), 0);
+  : ACTS.reduce((acc, a) => acc + (fastMode ? a.fastFrames : a.frames), 0);
 
-const outDir = join(root, "out", smokeMode ? "reel-smoke" : ultraMode ? "reel-ultra" : "reel");
+const outDir = join(root, "out", smokeMode ? "reel-smoke" : fastMode ? "reel-fast" : "reel");
 const framesDir = join(outDir, "frames");
 const frameLogPath = join(outDir, "frames.jsonl");
 
@@ -153,7 +153,7 @@ if (!existsSync(bundle)) {
 }
 
 console.log(
-  `WalkRT Reel Recorder (${smokeMode ? "SMOKE" : ultraMode ? `ULTRA 1080p @ ${FPS}fps (${totalTargetFrames}f, native 1.0x)` : `LIVE 720p @ ${FPS}fps (${totalTargetFrames}f)`})`,
+  `WalkRT Reel Recorder (${smokeMode ? "SMOKE 1080p" : fastMode ? `FAST 720p @ ${FPS}fps (${totalTargetFrames}f)` : `1080p @ ${FPS}fps (${totalTargetFrames}f, native 1.0x)`})`,
 );
 console.log(`  Renderer:       ${bin}`);
 console.log(`  Reconstruction: ${RECON} · ${WIDTH}x${HEIGHT} · scale=${SCALE}`);
@@ -249,13 +249,13 @@ send({ cmd: "lockstep", dt: DT });
 
 for (const act of ACTS) {
   console.log(`\n▶ ${act.label}`);
-  const count = ultraMode ? act.ultraFrames : act.frames;
+  const count = fastMode ? act.fastFrames : act.frames;
   const sampleUs = smokeMode
     ? [0.0, 0.5, 1.0]
     : Array.from({ length: count }, (_, i) => (count > 1 ? i / (count - 1) : 0));
 
   if (act.trainStartSec !== undefined) {
-    const warmupDt = ultraMode ? DT : act.warmup * DT;
+    const warmupDt = fastMode ? act.warmup * DT : DT;
     const offset = act.trainStartSec - (simTime + warmupDt);
     send({ cmd: "event", type: "set_train_offset", payload: { offset } });
   }
@@ -269,8 +269,7 @@ for (const act of ACTS) {
   send({ cmd: "event", type: "set_mood_blend", payload: startMood });
   send({ cmd: "reset" });
 
-  if (!ultraMode) {
-    // Live single-pass mode: warm up temporal history at Act's opening pose
+  if (fastMode) {
     await runStep({ n: act.warmup, sync: `${act.id}_warmup` });
     simTime += act.warmup * DT;
   }
@@ -291,7 +290,7 @@ for (const act of ACTS) {
       : `frame_${String(frameIdx).padStart(4, "0")}.png`;
     const snapPath = join(framesDir, fname);
 
-    if (ultraMode) {
+    if (convergedMode || smokeMode) {
       // 1) Advance scene time by exact 1/24s step so trains, cars, commuters & rain move smoothly
       send({ cmd: "lockstep", dt: DT });
       await runStep({ n: 1, sync: `tick_${frameIdx}` });
@@ -300,17 +299,13 @@ for (const act of ACTS) {
       // 2) Freeze instant (dt=0), reset stale motion history (zero ghosting), and converge N full 1080p path-traced samples
       send({ cmd: "lockstep", dt: 0 });
       send({ cmd: "reset" });
-      await runStep({ n: act.ultraSamples, sync: `f_${frameIdx}`, snapshot: snapPath });
+      await runStep({ n: act.samples, sync: `f_${frameIdx}`, snapshot: snapPath });
     } else {
-      if (smokeMode && i > 0) {
-        await runStep({ n: 8, sync: `${act.id}_settle_${i}` });
-        simTime += 8 * DT;
-      }
       await runStep({ n: 1, sync: `f_${frameIdx}`, snapshot: snapPath });
       simTime += DT;
     }
 
-    const logEvery = ultraMode ? 6 : 30;
+    const logEvery = fastMode ? 30 : 6;
     if (!smokeMode && (frameIdx % logEvery === 0 || i === sampleUs.length - 1)) {
       const elapsed = (performance.now() - t0) / 1000;
       const eta = (elapsed / frameIdx) * (totalTargetFrames - frameIdx);

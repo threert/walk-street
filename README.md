@@ -57,7 +57,14 @@ cd walk-street
 ./tools/demo.sh night    # Rainy neon night
 ```
 
-### 3. Offline Path-Traced Stills
+### 3. Lighting-Transition Video Reel (Default: Native 1080p Converged)
+```bash
+node tools/record-reel.ts           # Default: 1920x1080 @ 24 fps, native 1.0x builtin converged (zero noise / flicker)
+node tools/record-reel.ts --fast    # Optional 720p @ 30 fps 1-spp live preview (MetalFX / DLSS-RR)
+node tools/record-reel.ts --smoke   # Quick 12-frame lighting check across all 4 acts
+```
+
+### 4. Offline Path-Traced Stills
 ```bash
 # Usage: node tools/shot.ts <out.png> <mood> <x,y,z> <tx,ty,tz> [fov] [spp] [width] [height]
 node tools/shot.ts out/aerial.png   golden "-195,275,-215" "440,76,440"   31 128 1280 720
@@ -80,7 +87,7 @@ Click the viewport to capture mouse look (`Esc` to release):
 | `1` / `2` / `3` / `4` | Switch mood: Golden Hour / Daylight / Dusk / Rainy Night (`T` cycles) |
 | `R` | Toggle rain & smooth wet puddle ramp |
 | `G` | Toggle guided walking stroll along Aoyama-Koji & Lantern Alley |
-| `M` | Toggle MetalFX / built-in denoiser |
+| `M` | Toggle native built-in denoiser (default, 1.0x) vs upscaled MetalFX / DLSS-RR |
 | `B` | Toggle Meshy PBR hero props vs procedural counterparts |
 
 ---

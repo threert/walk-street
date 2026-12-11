@@ -11,8 +11,8 @@ if [ "$(uname -s)" = Darwin ]; then
   pixels_per_point=$(osascript -l JavaScript -e 'ObjC.import("AppKit"); $.NSScreen.mainScreen.backingScaleFactor' 2>/dev/null) || pixels_per_point=1
 fi
 case "$pixels_per_point" in 2|3) ;; *) pixels_per_point=1 ;; esac
-width=${W:-$((1280 / pixels_per_point))}
-height=${H:-$((720 / pixels_per_point))}
+width=${W:-$((1920 / pixels_per_point))}
+height=${H:-$((1080 / pixels_per_point))}
 
 if [ -n "${THREERT_RENDER:-}" ] && [ -x "$THREERT_RENDER" ]; then
   BIN="$THREERT_RENDER"
@@ -32,4 +32,6 @@ exec "$BIN" play out/walk-street.js \
   --room "walk-${mood}" \
   --presets engine/presets \
   --width "$width" \
-  --height "$height"
+  --height "$height" \
+  --scale 1.0 \
+  --reconstruction builtin
