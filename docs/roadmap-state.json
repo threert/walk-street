@@ -9,6 +9,7 @@
       "phase": 1,
       "title": "Locked-Boundary QEM Meshlet DAG & LRU GPU Eviction Pool",
       "status": "done",
+      "commitSha": "c200c67",
       "completedAt": "2026-12-11T13:50:00+08:00",
       "metrics": {
         "qemLevels": 5,
@@ -38,6 +39,7 @@
       "phase": 1,
       "title": "Modular High-Texel Facade Kit & Interior Cubemap Parallax",
       "status": "done",
+      "commitSha": "c200c67",
       "completedAt": "2026-12-11T13:50:00+08:00",
       "metrics": {
         "interiorWindowCount": 586672,
